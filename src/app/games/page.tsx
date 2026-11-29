@@ -12,7 +12,7 @@ export const metadata: Metadata = {
 };
 
 export default async function GamesArchivePage() {
-  const games = await getTrendingGames();
+  const games = await getTrendingGames({ activeOnly: true });
   return <GamesArchiveClient initialGames={games} />;
 }
 

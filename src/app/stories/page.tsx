@@ -12,7 +12,7 @@ export const metadata: Metadata = {
 };
 
 export default async function StoriesArchivePage() {
-  const stories = await getStories();
+  const stories = await getStories({ activeOnly: true });
   return <StoriesArchiveClient initialStories={stories} />;
 }
 

@@ -28,6 +28,7 @@ export interface Story {
   slug?: string;
   content?: string;
   isMain?: boolean;
+  isActive?: boolean;
   description?: string;
   href?: string;
   isHero?: boolean;
@@ -48,6 +49,7 @@ export interface TrendingGame {
   slug?: string;
   content?: string;
   isFeatured?: boolean;
+  isActive?: boolean;
   href?: string;
   description?: string;
   rating?: string;
@@ -67,6 +69,7 @@ export interface IndustryArticle {
   imageUrl: string;
   slug?: string;
   content?: string;
+  isActive?: boolean;
   href?: string;
 }
 
@@ -85,6 +88,7 @@ export interface HardwareItem {
   description: string;
   content?: string;
   isFeatured?: boolean;
+  isActive?: boolean;
   href?: string;
 }
 
@@ -112,6 +116,7 @@ export interface ReviewItem {
   imageUrl: string;
   slug?: string;
   content?: string;
+  isActive?: boolean;
   href?: string;
 }
 

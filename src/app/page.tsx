@@ -18,9 +18,9 @@ export const dynamic = "force-dynamic";
 export default async function Home() {
   const [heroSlides, stories, trendingGames, industryArticles, hardwareItems, globalSettings] = await Promise.all([
     getHeroSlides(),
-    getStories(),
-    getTrendingGames(),
-    getIndustryArticles(),
+    getStories({ activeOnly: true }),
+    getTrendingGames({ activeOnly: true }),
+    getIndustryArticles({ activeOnly: true }),
     getHardwareItems(),
     getGlobalSettings(),
   ]);

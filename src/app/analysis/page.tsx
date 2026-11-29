@@ -12,7 +12,7 @@ export const metadata: Metadata = {
 };
 
 export default async function AnalysisArchivePage() {
-  const articles = await getIndustryArticles();
+  const articles = await getIndustryArticles({ activeOnly: true });
   return <AnalysisArchiveClient initialArticles={articles} />;
 }
 

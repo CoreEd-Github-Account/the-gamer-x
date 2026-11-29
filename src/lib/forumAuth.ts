@@ -1,18 +1,20 @@
 import crypto from "crypto";
-import fs from "fs/promises";
-import path from "path";
 import { cookies } from "next/headers";
 import { NextRequest } from "next/server";
 import { GamerProfile } from "../types";
+import { ensureSchema, getPool } from "./db";
 
 export const GAMER_COOKIE_NAME = "gamerx_user_session";
-const USERS_FILE_PATH = path.join(process.cwd(), "src", "data", "forum-users.json");
 
 function getSecretKey(): string {
   return (
     process.env.GAMER_SESSION_SECRET ||
     "gamerx_forum_session_secret_key_32chars_long_2026"
   );
+}
+
+export function hashPassword(password: string): string {
+  return crypto.createHash("sha256").update(password + getSecretKey()).digest("hex");
 }
 
 export const INITIAL_GAMERS: (GamerProfile & { passwordHash: string })[] = [
@@ -29,78 +31,81 @@ export const INITIAL_GAMERS: (GamerProfile & { passwordHash: string })[] = [
     bio: "Lead Editor & Founder at TheGamerX. PC & PS5 player.",
     passwordHash: hashPassword("gaming2026"),
   },
-  {
-    id: "gamer-circuit",
-    username: "CircuitBreaker",
-    displayName: "Circuit Breaker",
-    badge: "Hardware Guru",
-    badgeColor: "#d97706",
-    steamId: "CircuitOverload",
-    karma: 3420,
-    joinedAt: "Feb 2026",
-    bio: "Hardware tester, undervolting nerd & custom loop enthusiast.",
-    passwordHash: hashPassword("gaming2026"),
-  },
-  {
-    id: "gamer-valkyrie",
-    username: "ValkyrieRunner",
-    displayName: "Valkyrie",
-    badge: "Day 1 Gamer",
-    badgeColor: "#7c3aed",
-    steamId: "Valkyrie99",
-    karma: 1820,
-    joinedAt: "March 2026",
-    bio: "Action RPG speedrunner & Soulsborne veteran.",
-    passwordHash: hashPassword("gaming2026"),
-  },
-  {
-    id: "gamer-tarnished",
-    username: "TarnishedLore",
-    displayName: "Tarnished Lore",
-    badge: "Pro Reviewer",
-    badgeColor: "#2563eb",
-    steamId: "EldenTarnished",
-    karma: 2150,
-    joinedAt: "March 2026",
-    bio: "Writing deep dives into game worldbuilding and combat choreography.",
-    passwordHash: hashPassword("gaming2026"),
-  },
 ];
 
-export function hashPassword(password: string): string {
-  return crypto.createHash("sha256").update(password + getSecretKey()).digest("hex");
+function mapRowToGamer(row: Record<string, unknown>): GamerProfile & { passwordHash: string } {
+  return {
+    id: String(row.id),
+    username: String(row.username),
+    displayName: String(row.display_name || row.username),
+    badge: (row.badge as GamerProfile["badge"]) || "Community Member",
+    badgeColor: row.badge_color ? String(row.badge_color) : "#2563eb",
+    steamId: row.steam_id ? String(row.steam_id) : undefined,
+    psnId: row.psn_id ? String(row.psn_id) : undefined,
+    karma: Number(row.karma || 0),
+    joinedAt: String(row.joined_at || "2026"),
+    bio: row.bio ? String(row.bio) : undefined,
+    passwordHash: String(row.password_hash),
+  };
 }
 
 export async function getAllGamers(): Promise<(GamerProfile & { passwordHash: string })[]> {
+  await ensureSchema();
+  const pool = getPool();
+  const res = await pool.query("SELECT * FROM forum_users ORDER BY id ASC");
+  return res.rows.map((row) => mapRowToGamer(row));
+}
+
+export async function saveAllGamers(
+  gamers: (GamerProfile & { passwordHash: string })[]
+): Promise<void> {
+  await ensureSchema();
+  const pool = getPool();
+  const client = await pool.connect();
   try {
-    const raw = await fs.readFile(USERS_FILE_PATH, "utf-8");
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed;
+    await client.query("BEGIN");
+    await client.query("DELETE FROM forum_users");
+    for (const g of gamers) {
+      await client.query(
+        `INSERT INTO forum_users (
+          id, username, display_name, badge, badge_color, steam_id, psn_id,
+          karma, joined_at, bio, password_hash
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+        [
+          g.id,
+          g.username,
+          g.displayName,
+          g.badge || null,
+          g.badgeColor || null,
+          g.steamId || null,
+          g.psnId || null,
+          Number(g.karma || 0),
+          g.joinedAt || "2026",
+          g.bio || null,
+          g.passwordHash,
+        ]
+      );
     }
-  } catch {
-    // If file doesn't exist, initialize with initial users
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
   }
-
-  try {
-    await fs.mkdir(path.dirname(USERS_FILE_PATH), { recursive: true });
-    await fs.writeFile(USERS_FILE_PATH, JSON.stringify(INITIAL_GAMERS, null, 2), "utf-8");
-  } catch {
-    // Ignore in-memory fallback
-  }
-
-  return INITIAL_GAMERS;
 }
 
-export async function saveAllGamers(gamers: (GamerProfile & { passwordHash: string })[]): Promise<void> {
-  await fs.mkdir(path.dirname(USERS_FILE_PATH), { recursive: true });
-  await fs.writeFile(USERS_FILE_PATH, JSON.stringify(gamers, null, 2), "utf-8");
-}
-
-export async function findGamerByUsername(username: string): Promise<(GamerProfile & { passwordHash: string }) | null> {
-  const all = await getAllGamers();
-  const match = all.find((g) => g.username.toLowerCase() === username.toLowerCase().trim());
-  return match || null;
+export async function findGamerByUsername(
+  username: string
+): Promise<(GamerProfile & { passwordHash: string }) | null> {
+  await ensureSchema();
+  const pool = getPool();
+  const res = await pool.query(
+    "SELECT * FROM forum_users WHERE LOWER(username) = LOWER($1) LIMIT 1",
+    [username.trim()]
+  );
+  if (res.rows.length === 0) return null;
+  return mapRowToGamer(res.rows[0]);
 }
 
 function stripPassword(gamer: GamerProfile & { passwordHash: string }): GamerProfile {
@@ -136,7 +141,8 @@ export async function registerGamer(data: {
     throw new Error(`Username @${cleanUsername} is already registered.`);
   }
 
-  const all = await getAllGamers();
+  await ensureSchema();
+  const pool = getPool();
   const newProfile: GamerProfile & { passwordHash: string } = {
     id: `gamer-${Date.now()}`,
     username: cleanUsername,
@@ -150,8 +156,25 @@ export async function registerGamer(data: {
     passwordHash: hashPassword(data.password || "gaming2026"),
   };
 
-  all.push(newProfile);
-  await saveAllGamers(all);
+  await pool.query(
+    `INSERT INTO forum_users (
+      id, username, display_name, badge, badge_color, steam_id, psn_id,
+      karma, joined_at, bio, password_hash
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+    [
+      newProfile.id,
+      newProfile.username,
+      newProfile.displayName,
+      newProfile.badge || null,
+      newProfile.badgeColor || null,
+      newProfile.steamId || null,
+      newProfile.psnId || null,
+      newProfile.karma,
+      newProfile.joinedAt,
+      null,
+      newProfile.passwordHash,
+    ]
+  );
 
   return stripPassword(newProfile);
 }
@@ -211,7 +234,6 @@ export function verifyGamerToken(token?: string | null): GamerProfile | null {
 
   try {
     const decoded = JSON.parse(Buffer.from(payload, "base64url").toString("utf-8"));
-    // Expire token after 30 days
     const maxAge = 30 * 24 * 60 * 60 * 1000;
     if (Date.now() - decoded.timestamp > maxAge) {
       return null;
@@ -243,4 +265,3 @@ export function getGamerFromRequest(req: NextRequest): GamerProfile | null {
   const token = req.cookies.get(GAMER_COOKIE_NAME)?.value;
   return verifyGamerToken(token);
 }
-

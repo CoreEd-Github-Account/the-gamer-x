@@ -47,7 +47,7 @@ Stay locked into **TheGamerX** for continuous coverage, benchmark breakdowns, an
  */
 export async function getHeroSlides(): Promise<HeroSlide[]> {
   try {
-    const stories = await getStories();
+    const stories = await getStories({ activeOnly: true });
     const heroStories = stories.filter((s) => s.isHero);
 
     const sourceStories = heroStories.length > 0 ? heroStories : stories.slice(0, 3);

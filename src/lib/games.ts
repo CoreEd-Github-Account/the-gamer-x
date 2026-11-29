@@ -1,75 +1,75 @@
-import fs from "fs/promises";
-import path from "path";
 import { marked } from "marked";
 import { TrendingGame } from "../types";
-import { TRENDING_GAMES } from "../data/landingData";
+import { ensureSchema, getPool } from "./db";
 import { slugify } from "./hero";
 
-const GAMES_FILE_PATH = path.join(process.cwd(), "src", "data", "trending-games.json");
-
-/**
- * Generates default markdown for a game hub if none is provided.
- */
-export function generateDefaultGameMarkdown(title: string, category?: string, description?: string): string {
-  return `## ${title}: Game Hub & Overview
-
-Welcome to the dedicated **${title}** hub on TheGamerX.
-
-${description || "Stay locked into our comprehensive hub for the latest developer updates, gameplay breakdowns, platform benchmarks, and seasonal coverage."}
-
-### Key Features & Overview
-
-- **Genre & Style**: ${category || "Action / Adventure"}
-- **Next-Gen Visual Fidelity**: Modern shaders, volumetric lighting, and high-framerate performance.
-- **Deep Gameplay Systems**: Fluid combat mechanics, responsive controls, and rich world building.
-
-> "Designed to push hardware boundaries and deliver an unforgettable interactive experience."
-
-Stay tuned to **TheGamerX** for continuous coverage, guide releases, and community discussions.`;
-}
-
-/**
- * Retrieves all trending games from disk or fallback data.
- */
-export async function getTrendingGames(): Promise<TrendingGame[]> {
-  try {
-    const raw = await fs.readFile(GAMES_FILE_PATH, "utf-8");
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed.map((game) => {
-        const slug = game.slug || game.id || slugify(game.title);
-        return {
-          ...game,
-          slug,
-          href: `/games/${slug}`,
-          content: game.content || generateDefaultGameMarkdown(game.title, game.category, game.description),
-        };
-      });
-    }
-  } catch {
-    // If file doesn't exist yet, fallback to default seed data
+export async function renderMarkdownToHtml(content: string): Promise<string> {
+  if (!content) return "";
+  if (/<[a-z][\s\S]*>/i.test(content)) {
+    return content;
   }
-
-  return TRENDING_GAMES.map((game, index) => {
-    const slug = game.slug || game.id || slugify(game.title);
-    return {
-      ...game,
-      slug,
-      isFeatured: index === 0,
-      href: `/games/${slug}`,
-      category: game.category || "Trending Game",
-      content: game.content || generateDefaultGameMarkdown(game.title, game.category, game.description),
-    };
-  });
+  return (await marked.parse(content, { gfm: true, breaks: true })) as string;
 }
 
-/**
- * Saves trending games to JSON storage.
- */
+export function generateDefaultGameMarkdown(
+  title: string,
+  category?: string,
+  description?: string
+): string {
+  return `<h2>${title}: Game Hub &amp; Overview</h2>
+<p>Welcome to the dedicated <strong>${title}</strong> hub on TheGamerX.</p>
+<p>${description || "Stay locked into our comprehensive hub for the latest developer updates, gameplay breakdowns, platform benchmarks, and seasonal coverage."}</p>
+<h3>Key Features &amp; Overview</h3>
+<ul>
+  <li><strong>Genre &amp; Style:</strong> ${category || "Action / Adventure"}</li>
+  <li><strong>Next-Gen Visual Fidelity:</strong> Modern shaders, volumetric lighting, and high-framerate performance.</li>
+  <li><strong>Deep Gameplay Systems:</strong> Fluid combat mechanics, responsive controls, and rich world building.</li>
+</ul>`;
+}
+
+function mapRowToGame(row: Record<string, unknown>): TrendingGame {
+  const slug = String(row.slug || row.id || "");
+  const title = String(row.title || "Untitled Game");
+  const category = String(row.category || "Trending Game");
+  const description = String(row.description || "");
+  return {
+    id: String(row.id),
+    slug,
+    title,
+    category,
+    imageUrl: String(row.image_url || ""),
+    isFeatured: Boolean(row.is_featured),
+    isActive: row.is_active !== false,
+    description,
+    rating: row.rating ? String(row.rating) : undefined,
+    href: `/games/${slug}`,
+    content: row.content
+      ? String(row.content)
+      : generateDefaultGameMarkdown(title, category, description),
+  };
+}
+
+export async function getTrendingGames(options?: {
+  activeOnly?: boolean;
+}): Promise<TrendingGame[]> {
+  await ensureSchema();
+  const pool = getPool();
+  const query = options?.activeOnly
+    ? "SELECT * FROM trending_games WHERE is_active = true ORDER BY sort_order ASC, id ASC"
+    : "SELECT * FROM trending_games ORDER BY sort_order ASC, id ASC";
+
+  const res = await pool.query(query);
+  return res.rows.map((row) => mapRowToGame(row));
+}
+
 export async function saveTrendingGames(games: TrendingGame[]): Promise<TrendingGame[]> {
   if (!Array.isArray(games) || games.length === 0) {
     throw new Error("Games list must be a non-empty array");
   }
+
+  await ensureSchema();
+  const pool = getPool();
+  const client = await pool.connect();
 
   const formatted: TrendingGame[] = games.map((game, index) => {
     const slug = game.slug || slugify(game.title) || `game-${index + 1}`;
@@ -82,21 +82,55 @@ export async function saveTrendingGames(games: TrendingGame[]): Promise<Trending
       category: game.category || "Trending Game",
       imageUrl: game.imageUrl || "/images/games/gta-vi.jpg",
       isFeatured,
+      isActive: game.isActive !== false,
       description: game.description || "",
+      rating: game.rating,
       href: `/games/${slug}`,
-      content: game.content || generateDefaultGameMarkdown(game.title, game.category, game.description),
+      content:
+        game.content ||
+        generateDefaultGameMarkdown(game.title, game.category, game.description),
     };
   });
 
-  await fs.writeFile(GAMES_FILE_PATH, JSON.stringify(formatted, null, 2), "utf-8");
+  try {
+    await client.query("BEGIN");
+    await client.query("DELETE FROM trending_games");
+    for (let i = 0; i < formatted.length; i++) {
+      const g = formatted[i];
+      await client.query(
+        `INSERT INTO trending_games (
+          id, sort_order, slug, title, category, image_url,
+          is_featured, is_active, description, rating, href, content
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+        [
+          g.id,
+          i,
+          g.slug,
+          g.title,
+          g.category || "Trending Game",
+          g.imageUrl,
+          Boolean(g.isFeatured),
+          g.isActive !== false,
+          g.description || "",
+          g.rating || null,
+          g.href || `/games/${g.slug}`,
+          g.content || "",
+        ]
+      );
+    }
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+
   return formatted;
 }
 
-/**
- * Finds a single game by its slug or id.
- */
 export async function getGameBySlug(slug: string): Promise<TrendingGame | null> {
-  const games = await getTrendingGames();
+  const games = await getTrendingGames({ activeOnly: true });
   const normalized = slug.toLowerCase().trim();
 
   const found = games.find(
@@ -109,20 +143,7 @@ export async function getGameBySlug(slug: string): Promise<TrendingGame | null> 
   return found || null;
 }
 
-/**
- * Returns all game slugs for static generation.
- */
 export async function getAllGameSlugs(): Promise<string[]> {
-  const games = await getTrendingGames();
-  return games.map((g) => g.slug || g.id).filter((slug): slug is string => Boolean(slug));
+  const games = await getTrendingGames({ activeOnly: true });
+  return games.map((g) => g.slug || g.id).filter(Boolean) as string[];
 }
-
-/**
- * Parses markdown into HTML string using marked.
- */
-export async function renderMarkdownToHtml(markdown: string): Promise<string> {
-  if (!markdown) return "";
-  const html = await marked.parse(markdown, { gfm: true, breaks: true });
-  return html;
-}
-

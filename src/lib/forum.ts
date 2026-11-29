@@ -1,51 +1,84 @@
-import fs from "fs/promises";
-import path from "path";
-import { FORUM_CATEGORIES, FORUM_THREADS } from "../data/forumData";
+import { FORUM_CATEGORIES } from "../data/forumData";
 import { ForumCategory, ForumThread, ForumReply } from "../types";
-
-const FORUM_THREADS_FILE_PATH = path.join(
-  process.cwd(),
-  "src",
-  "data",
-  "forum-threads.json"
-);
+import { ensureSchema, getPool } from "./db";
 
 export async function getForumCategories(): Promise<ForumCategory[]> {
   return FORUM_CATEGORIES;
 }
 
+function mapRowToThread(row: Record<string, unknown>): ForumThread {
+  return {
+    id: String(row.id),
+    slug: String(row.slug || row.id),
+    title: String(row.title || ""),
+    category: (row.category as ForumThread["category"]) || "Community Lounge",
+    isPinned: Boolean(row.is_pinned),
+    upvotes: Number(row.upvotes || 0),
+    views: Number(row.views || 0),
+    repliesCount: Number(row.replies_count || 0),
+    createdAt: String(row.created_at || ""),
+    lastActivity: String(row.last_activity || "Just now"),
+    author: (row.author as ForumThread["author"]) || { name: "Community Member" },
+    content: String(row.content || ""),
+    reactions: (row.reactions as ForumThread["reactions"]) || {
+      hype: 0,
+      playedIt: 0,
+      rip: 0,
+      insightful: 0,
+    },
+    replies: Array.isArray(row.replies) ? (row.replies as ForumReply[]) : [],
+  };
+}
+
 export async function getForumThreads(): Promise<ForumThread[]> {
-  try {
-    const raw = await fs.readFile(FORUM_THREADS_FILE_PATH, "utf-8");
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed;
-    }
-  } catch {
-    // Initialize file with default seed threads
-  }
-
-  try {
-    await fs.mkdir(path.dirname(FORUM_THREADS_FILE_PATH), { recursive: true });
-    await fs.writeFile(
-      FORUM_THREADS_FILE_PATH,
-      JSON.stringify(FORUM_THREADS, null, 2),
-      "utf-8"
-    );
-  } catch {
-    // Ignore in-memory fallback
-  }
-
-  return FORUM_THREADS;
+  await ensureSchema();
+  const pool = getPool();
+  const res = await pool.query(
+    "SELECT * FROM forum_threads ORDER BY sort_order ASC, id ASC"
+  );
+  return res.rows.map((row) => mapRowToThread(row));
 }
 
 export async function saveForumThreads(threads: ForumThread[]): Promise<void> {
-  await fs.mkdir(path.dirname(FORUM_THREADS_FILE_PATH), { recursive: true });
-  await fs.writeFile(
-    FORUM_THREADS_FILE_PATH,
-    JSON.stringify(threads, null, 2),
-    "utf-8"
-  );
+  await ensureSchema();
+  const pool = getPool();
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("DELETE FROM forum_threads");
+    for (let i = 0; i < threads.length; i++) {
+      const t = threads[i];
+      await client.query(
+        `INSERT INTO forum_threads (
+          id, sort_order, slug, title, category, is_pinned, upvotes, views,
+          replies_count, created_at, last_activity, author, content, reactions, replies
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14::jsonb,$15::jsonb)`,
+        [
+          t.id,
+          i,
+          t.slug || t.id,
+          t.title,
+          t.category || "Community Lounge",
+          Boolean(t.isPinned),
+          Number(t.upvotes || 0),
+          Number(t.views || 0),
+          Number(t.repliesCount ?? (Array.isArray(t.replies) ? t.replies.length : 0)),
+          t.createdAt || new Date().toISOString(),
+          t.lastActivity || "Just now",
+          JSON.stringify(t.author || { name: "Community Member" }),
+          t.content || "",
+          JSON.stringify(t.reactions || { hype: 0, playedIt: 0, rip: 0, insightful: 0 }),
+          JSON.stringify(t.replies || []),
+        ]
+      );
+    }
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 export async function getForumThreadBySlug(

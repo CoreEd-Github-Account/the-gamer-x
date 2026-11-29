@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import fs from "fs/promises";
 import path from "path";
 import { isAuthenticatedRequest } from "@/lib/auth";
+import { uploadToImageKit } from "@/lib/imagekit";
 
 export const dynamic = "force-dynamic";
 
@@ -16,6 +16,7 @@ export async function POST(req: NextRequest) {
   try {
     const formData = await req.formData();
     const file = formData.get("file") as File | null;
+    const folder = (formData.get("folder") as string | null) || "/thegamerx/uploads";
 
     if (!file) {
       return NextResponse.json(
@@ -24,7 +25,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Verify it is an image
     if (!file.type.startsWith("image/")) {
       return NextResponse.json(
         { success: false, message: "Uploaded file must be an image" },
@@ -32,7 +32,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Limit size to 10MB
     const MAX_SIZE = 10 * 1024 * 1024;
     if (file.size > MAX_SIZE) {
       return NextResponse.json(
@@ -41,12 +40,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const uploadsDir = path.join(process.cwd(), "public", "uploads");
-
-    // Ensure upload directory exists
-    await fs.mkdir(uploadsDir, { recursive: true });
-
-    // Sanitize extension and filename
     const originalExt = path.extname(file.name) || ".jpg";
     const sanitizedBase = path
       .basename(file.name, originalExt)
@@ -55,21 +48,26 @@ export async function POST(req: NextRequest) {
       .replace(/-+/g, "-")
       .slice(0, 40);
 
-    const filename = `hero-${Date.now()}-${sanitizedBase || "image"}${originalExt}`;
-    const destinationPath = path.join(uploadsDir, filename);
-
+    const filename = `${sanitizedBase || "image"}${originalExt}`;
     const bytes = await file.arrayBuffer();
     const buffer = Buffer.from(bytes);
 
-    await fs.writeFile(destinationPath, buffer);
-
-    const publicUrl = `/uploads/${filename}`;
+    const uploaded = await uploadToImageKit({
+      file: buffer,
+      fileName: filename,
+      folder,
+      tags: ["thegamerx", "admin-upload"],
+      useUniqueFileName: true,
+    });
 
     return NextResponse.json({
       success: true,
-      message: "Image uploaded successfully",
-      url: publicUrl,
-      filename,
+      message: "Image uploaded to ImageKit.io successfully",
+      url: uploaded.url,
+      fileId: uploaded.fileId,
+      filename: uploaded.name,
+      width: uploaded.width,
+      height: uploaded.height,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Error uploading file";
@@ -79,4 +77,3 @@ export async function POST(req: NextRequest) {
     );
   }
 }
-
