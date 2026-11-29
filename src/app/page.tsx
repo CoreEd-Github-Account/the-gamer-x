@@ -15,14 +15,23 @@ import { getHardwareItems } from "../lib/hardware";
 
 export const dynamic = "force-dynamic";
 
+async function safeFetch<T>(label: string, fn: () => Promise<T>, fallback: T): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    console.error(`[Home] Failed to load ${label}:`, err);
+    return fallback;
+  }
+}
+
 export default async function Home() {
   const [heroSlides, stories, trendingGames, industryArticles, hardwareItems, globalSettings] = await Promise.all([
-    getHeroSlides(),
-    getStories({ activeOnly: true }),
-    getTrendingGames({ activeOnly: true }),
-    getIndustryArticles({ activeOnly: true }),
-    getHardwareItems(),
-    getGlobalSettings(),
+    safeFetch("heroSlides", () => getHeroSlides(), []),
+    safeFetch("stories", () => getStories({ activeOnly: true }), []),
+    safeFetch("trendingGames", () => getTrendingGames({ activeOnly: true }), []),
+    safeFetch("industryArticles", () => getIndustryArticles({ activeOnly: true }), []),
+    safeFetch("hardwareItems", () => getHardwareItems(), []),
+    safeFetch("globalSettings", () => getGlobalSettings(), {}),
   ]);
 
   return (
