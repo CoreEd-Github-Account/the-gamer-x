@@ -30,13 +30,17 @@ interface StoryPageProps {
 }
 
 export async function generateStaticParams() {
-  const [localSlugs, heroSlugs, wpSlugs] = await Promise.all([
-    getAllStorySlugs(),
-    getAllHeroSlugs(),
-    getAllWpStorySlugs(),
-  ]);
-  const all = Array.from(new Set([...localSlugs, ...heroSlugs, ...wpSlugs]));
-  return all.map((slug) => ({ slug }));
+  try {
+    const [localSlugs, heroSlugs, wpSlugs] = await Promise.all([
+      getAllStorySlugs(),
+      getAllHeroSlugs(),
+      getAllWpStorySlugs(),
+    ]);
+    const all = Array.from(new Set([...localSlugs, ...heroSlugs, ...wpSlugs]));
+    return all.map((slug) => ({ slug }));
+  } catch {
+    return [];
+  }
 }
 
 export async function generateMetadata({

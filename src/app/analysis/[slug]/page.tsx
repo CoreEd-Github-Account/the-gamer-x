@@ -21,8 +21,12 @@ interface AnalysisPageProps {
 }
 
 export async function generateStaticParams() {
-  const slugs = await getAllLocalAnalysisSlugs();
-  return slugs.map((slug) => ({ slug }));
+  try {
+    const slugs = await getAllLocalAnalysisSlugs();
+    return slugs.map((slug) => ({ slug }));
+  } catch {
+    return [];
+  }
 }
 
 export async function generateMetadata({

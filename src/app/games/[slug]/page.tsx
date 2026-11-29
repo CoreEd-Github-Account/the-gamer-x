@@ -21,8 +21,12 @@ interface GamePageProps {
 }
 
 export async function generateStaticParams() {
-  const slugs = await getAllLocalGameSlugs();
-  return slugs.map((slug) => ({ slug }));
+  try {
+    const slugs = await getAllLocalGameSlugs();
+    return slugs.map((slug) => ({ slug }));
+  } catch {
+    return [];
+  }
 }
 
 export async function generateMetadata({

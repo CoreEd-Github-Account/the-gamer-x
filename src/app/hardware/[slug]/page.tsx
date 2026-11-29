@@ -18,8 +18,12 @@ interface HardwarePageProps {
 }
 
 export async function generateStaticParams() {
-  const items = await getHardwareItems();
-  return items.map((i) => ({ slug: i.slug }));
+  try {
+    const items = await getHardwareItems();
+    return items.map((i) => ({ slug: i.slug }));
+  } catch {
+    return [];
+  }
 }
 
 export async function generateMetadata({
