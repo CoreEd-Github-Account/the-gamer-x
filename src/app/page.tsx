@@ -4,6 +4,7 @@ import LatestStories from "../components/LatestStories";
 import TrendingGames from "../components/TrendingGames";
 import IndustryAnalysis from "../components/IndustryAnalysis";
 import Hardware from "../components/Hardware";
+import ContactUsSection from "../components/ContactUsSection";
 import Newsletter from "../components/Newsletter";
 import Footer from "../components/Footer";
 import { getGlobalSettings } from "../lib/wordpress";
@@ -43,6 +44,7 @@ export default async function Home() {
         <TrendingGames games={trendingGames} />
         <IndustryAnalysis articles={industryArticles} />
         <Hardware items={hardwareItems} />
+        <ContactUsSection />
         <Newsletter
           heading={globalSettings.newsletterHeading}
           subtitle={globalSettings.newsletterSubtitle}
