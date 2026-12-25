@@ -7,6 +7,8 @@ import Header from "../../../components/Header";
 import Footer from "../../../components/Footer";
 import Newsletter from "../../../components/Newsletter";
 import LiveCommentsSection from "../../../components/LiveCommentsSection";
+import StoryReactionBar from "../../../components/StoryReactionBar";
+import ProtectedForumButton from "../../../components/ProtectedForumButton";
 import { Story } from "../../../types";
 import {
   getStoryBySlug as getWpStoryBySlug,
@@ -90,7 +92,10 @@ export default async function StoryPage({ params }: StoryPageProps) {
   const { slug } = await params;
 
   // 1. Check if this is a Hero slide story
-  const heroSlide = await getHeroSlideBySlug(slug);
+  const [heroSlide, localStory] = await Promise.all([
+    getHeroSlideBySlug(slug),
+    getStoryBySlug(slug),
+  ]);
   let activeStory: Story | null = null;
 
   if (heroSlide) {
@@ -99,16 +104,17 @@ export default async function StoryPage({ params }: StoryPageProps) {
       id: heroSlide.id,
       title: heroSlide.title,
       category: heroSlide.badge || "Featured Story",
-      date: "October 2026",
-      readTime: "5 min read",
+      date: localStory?.date || "October 2026",
+      readTime: localStory?.readTime || "5 min read",
       imageUrl: heroSlide.imageUrl,
       slug: heroSlide.slug || heroSlide.id,
       description: heroSlide.description,
       content: renderedContent,
+      likes: localStory?.likes ?? 0,
+      dislikes: localStory?.dislikes ?? 0,
     };
   } else {
     // 2. Check local stories
-    const localStory = await getStoryBySlug(slug);
     if (localStory) {
       const renderedContent = await renderMarkdownToHtml(localStory.content || "");
       activeStory = {
@@ -201,31 +207,13 @@ export default async function StoryPage({ params }: StoryPageProps) {
               </div>
             </div>
 
-            {/* Share links */}
-            <div className="flex items-center gap-1.5">
-              <a
-                href={`https://twitter.com/intent/tweet?text=${encodeURIComponent(story.title)}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label="Share on X"
-                className="w-7 h-7 rounded bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white flex items-center justify-center transition"
-              >
-                <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 24 24">
-                  <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
-                </svg>
-              </a>
-              <a
-                href={`https://reddit.com/submit?title=${encodeURIComponent(story.title)}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label="Share on Reddit"
-                className="w-7 h-7 rounded bg-white/5 hover:bg-white/10 text-slate-400 hover:text-orange-400 flex items-center justify-center transition"
-              >
-                <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 24 24">
-                  <path d="M12 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0zm5.01 4.744c.688 0 1.25.561 1.25 1.249a1.25 1.25 0 0 1-2.498.056l-2.597-.547-.8 3.747c1.824.07 3.48.632 4.674 1.488.308-.309.73-.491 1.207-.491.968 0 1.754.786 1.754 1.754 0 .716-.435 1.333-1.01 1.614a3.111 3.111 0 0 1 .042.52c0 2.694-3.13 4.87-7.004 4.87-3.874 0-7.004-2.176-7.004-4.87 0-.183.015-.366.043-.534A1.748 1.748 0 0 1 4.028 12c0-.968.786-1.754 1.754-1.754.463 0 .898.196 1.207.49 1.207-.883 2.878-1.43 4.744-1.487l.885-4.182a.342.342 0 0 1 .14-.197.35.35 0 0 1 .238-.042l2.906.617a1.214 1.214 0 0 1 1.108-.703zM9.25 12C8.561 12 8 12.562 8 13.25c0 .687.561 1.248 1.25 1.248.687 0 1.248-.561 1.248-1.249 0-.688-.561-1.249-1.249-1.249zm5.5 0c-.687 0-1.248.561-1.248 1.25 0 .687.561 1.248 1.249 1.248.688 0 1.249-.561 1.249-1.249 0-.687-.562-1.249-1.25-1.249zm-4.723 4.194a.344.344 0 0 0-.244.1c-.134.134-.134.35 0 .484.81.81 2.215 1.096 3.217 1.096 1.003 0 2.408-.286 3.218-1.096a.343.343 0 0 0 0-.484.343.343 0 0 0-.484 0c-.63.63-1.802.89-2.734.89-.932 0-2.104-.26-2.734-.89a.344.344 0 0 0-.239-.1z" />
-                </svg>
-              </a>
-            </div>
+            {/* Like / Dislike & Share */}
+            <StoryReactionBar
+              slug={story.slug || story.id}
+              title={story.title}
+              initialLikes={story.likes ?? 0}
+              initialDislikes={story.dislikes ?? 0}
+            />
           </div>
 
           {/* Discuss on Forum Callout Banner */}
@@ -244,7 +232,7 @@ export default async function StoryPage({ params }: StoryPageProps) {
                 Join our gaming community on the forum to debate theories, share reactions, and discuss with other players.
               </p>
             </div>
-            <Link
+            <ProtectedForumButton
               href={`/forum/${story.slug || story.id}`}
               className="flex-shrink-0 inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs tracking-wide shadow-md shadow-blue-600/30 hover:shadow-blue-600/50 hover:scale-[1.02] active:scale-[0.98] transition-all cursor-pointer"
             >
@@ -252,7 +240,7 @@ export default async function StoryPage({ params }: StoryPageProps) {
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 8h2a2 2 0 012 2v6a2 2 0 01-2 2h-2v4l-4-4H9a1.994 1.994 0 01-1.414-.586m0 0L11 14h4a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2v4l.586-.586z" />
               </svg>
               <span>Discuss on Forum &rarr;</span>
-            </Link>
+            </ProtectedForumButton>
           </div>
 
           {/* Live Comments Section */}
@@ -262,18 +250,8 @@ export default async function StoryPage({ params }: StoryPageProps) {
             category={story.category}
           />
 
-          {/* Article Footer & Tags */}
-          <footer className="mt-12 pt-6 border-t border-white/5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs text-slate-500 mr-1">Tags</span>
-              <span className="px-2.5 py-1 rounded bg-white/5 text-xs text-slate-300">
-                #{story.category.replace(/\s+/g, "")}
-              </span>
-              <span className="px-2.5 py-1 rounded bg-white/5 text-xs text-slate-300">
-                #Gaming
-              </span>
-            </div>
-
+          {/* Article Footer */}
+          <footer className="mt-12 pt-6 border-t border-white/5 flex items-center justify-end">
             <Link
               href="/#news"
               className="text-xs text-slate-400 hover:text-blue-400 transition flex items-center gap-1"

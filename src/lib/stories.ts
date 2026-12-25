@@ -23,6 +23,8 @@ function mapRowToStory(row: Record<string, unknown>): Story {
     heroDescription: row.hero_description ? String(row.hero_description) : undefined,
     href: `/stories/${slug}`,
     content: String(row.content || ""),
+    likes: Number(row.likes || 0),
+    dislikes: Number(row.dislikes || 0),
   };
 }
 
@@ -85,15 +87,24 @@ export async function saveStories(stories: Story[]): Promise<Story[]> {
 
   try {
     await client.query("BEGIN");
+    const existingRes = await client.query("SELECT id, likes, dislikes FROM stories");
+    const countsById = new Map<string, { likes: number; dislikes: number }>();
+    for (const row of existingRes.rows) {
+      countsById.set(String(row.id), {
+        likes: Number(row.likes || 0),
+        dislikes: Number(row.dislikes || 0),
+      });
+    }
     await client.query("DELETE FROM stories");
     for (let i = 0; i < formatted.length; i++) {
       const s = formatted[i];
+      const counts = countsById.get(s.id) || { likes: s.likes || 0, dislikes: s.dislikes || 0 };
       await client.query(
         `INSERT INTO stories (
           id, sort_order, slug, title, category, date, read_time, image_url,
           description, is_main, is_active, is_hero, hero_number, hero_badge,
-          hero_cta_text, hero_image_url, hero_description, href, content
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+          hero_cta_text, hero_image_url, hero_description, href, content, likes, dislikes
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`,
         [
           s.id,
           i,
@@ -114,6 +125,8 @@ export async function saveStories(stories: Story[]): Promise<Story[]> {
           s.heroDescription || null,
           s.href || `/stories/${s.slug}`,
           s.content || "",
+          counts.likes,
+          counts.dislikes,
         ]
       );
     }

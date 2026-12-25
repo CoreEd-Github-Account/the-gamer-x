@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
+import { headers } from "next/headers";
+import { auth } from "@/lib/betterAuth";
 import { addReplyToThread, ensureForumThreadForSlug } from "@/lib/forum";
-import { getGamerFromRequest } from "@/lib/forumAuth";
 import { ForumReply } from "@/types";
 
 export async function POST(
@@ -8,9 +9,17 @@ export async function POST(
   { params }: { params: Promise<{ slug: string }> }
 ) {
   try {
+    const session = await auth.api.getSession({ headers: await headers() });
+    if (!session?.user?.id) {
+      return NextResponse.json(
+        { success: false, message: "Please sign in to post a comment." },
+        { status: 401 }
+      );
+    }
+
     const { slug } = await params;
     const body = await req.json();
-    const { content, authorName } = body;
+    const { content } = body;
 
     if (!content || !content.trim()) {
       return NextResponse.json(
@@ -19,25 +28,19 @@ export async function POST(
       );
     }
 
-    const currentGamer = getGamerFromRequest(req);
+    const authorName =
+      session.user.name?.trim() ||
+      session.user.email?.split("@")[0] ||
+      "Member";
 
     const newReply: ForumReply = {
       id: `rep-${Date.now()}`,
-      author: currentGamer
-        ? {
-            name: currentGamer.displayName || currentGamer.username,
-            badge: currentGamer.badge,
-            badgeColor: currentGamer.badgeColor,
-            steamId: currentGamer.steamId,
-            psnId: currentGamer.psnId,
-            postCount: 1,
-          }
-        : {
-            name: authorName?.trim() || "GamerPlayer",
-            badge: "Community Member",
-            badgeColor: "#2563eb",
-            postCount: 1,
-          },
+      author: {
+        name: authorName,
+        badge: "Member",
+        badgeColor: "#2563eb",
+        postCount: 1,
+      },
       createdAt: "Just now",
       content: content.trim(),
       upvotes: 1,

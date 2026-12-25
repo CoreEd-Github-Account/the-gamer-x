@@ -59,8 +59,23 @@ async function runSchemaQuery(): Promise<void> {
           hero_description TEXT,
           href TEXT NOT NULL DEFAULT '',
           content TEXT NOT NULL DEFAULT '',
+          likes INT NOT NULL DEFAULT 0,
+          dislikes INT NOT NULL DEFAULT 0,
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+
+        ALTER TABLE stories ADD COLUMN IF NOT EXISTS likes INT NOT NULL DEFAULT 0;
+        ALTER TABLE stories ADD COLUMN IF NOT EXISTS dislikes INT NOT NULL DEFAULT 0;
+
+        CREATE TABLE IF NOT EXISTS story_votes (
+          story_slug TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          vote SMALLINT NOT NULL CHECK (vote IN (1, -1)),
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          PRIMARY KEY (story_slug, user_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_story_votes_story_slug ON story_votes (story_slug);
 
         CREATE TABLE IF NOT EXISTS trending_games (
           id TEXT PRIMARY KEY,

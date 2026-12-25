@@ -37,6 +37,8 @@ export interface Story {
   heroCtaText?: string;
   heroImageUrl?: string;
   heroDescription?: string;
+  likes?: number;
+  dislikes?: number;
 }
 
 export type StoryItem = Story;

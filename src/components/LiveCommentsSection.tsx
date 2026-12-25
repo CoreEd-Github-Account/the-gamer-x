@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
-import { useGamerAuth } from "../context/GamerAuthContext";
+import { useSession } from "../lib/authClient";
 import { ForumReply } from "../types";
 
 interface LiveCommentsSectionProps {
@@ -16,12 +16,17 @@ export const LiveCommentsSection: React.FC<LiveCommentsSectionProps> = ({
   postTitle,
   category = "Gaming",
 }) => {
-  const { currentGamer, openAuthModal } = useGamerAuth();
+  const { data: session, isPending: isSessionPending } = useSession();
+  const currentUser = session?.user;
+  const userDisplayName =
+    currentUser?.name?.trim() || currentUser?.email?.split("@")[0] || "Member";
+
   const [comments, setComments] = useState<ForumReply[]>([]);
   const [commentText, setCommentText] = useState("");
-  const [guestAuthor, setGuestAuthor] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [successNotice, setSuccessNotice] = useState(false);
+  const [authNotice, setAuthNotice] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Target thread slug (linked to forum)
   const threadSlug = postSlug;
@@ -73,59 +78,66 @@ export const LiveCommentsSection: React.FC<LiveCommentsSectionProps> = ({
     e.preventDefault();
     if (!commentText.trim() || isSubmitting) return;
 
+    if (!currentUser) {
+      setAuthNotice(true);
+      setErrorMsg(null);
+      return;
+    }
+
+    setAuthNotice(false);
     setIsSubmitting(true);
-    const authorDisplayName = currentGamer
-      ? currentGamer.displayName || currentGamer.username
-      : guestAuthor.trim() || "GamerPlayer";
-
-    const newComment: ForumReply = {
-      id: `comm-${Date.now()}`,
-      author: currentGamer
-        ? {
-            name: authorDisplayName,
-            badge: currentGamer.badge,
-            badgeColor: currentGamer.badgeColor,
-            steamId: currentGamer.steamId,
-            psnId: currentGamer.psnId,
-            postCount: 1,
-          }
-        : {
-            name: authorDisplayName,
-            badge: "Community Member",
-            badgeColor: "#2563eb",
-            postCount: 1,
-          },
-      createdAt: "Just now",
-      content: commentText.trim(),
-      upvotes: 1,
-    };
-
-    setComments((prev) => [...prev, newComment]);
+    setErrorMsg(null);
     const saved = commentText.trim();
-    setCommentText("");
-    setGuestAuthor("");
-    setSuccessNotice(true);
 
     try {
-      await fetch(`/api/forum/threads/${threadSlug}/replies`, {
+      const res = await fetch(`/api/forum/threads/${threadSlug}/replies`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          content: saved,
-          authorName: authorDisplayName,
-        }),
+        body: JSON.stringify({ content: saved }),
       });
+
+      const data = await res.json().catch(() => null);
+      if (res.status === 401) {
+        setAuthNotice(true);
+        return;
+      }
+      if (!res.ok || !data?.success) {
+        setErrorMsg(data?.message || "Failed to post comment.");
+        return;
+      }
+
+      if (data.reply) {
+        setComments((prev) => [...prev, data.reply]);
+      } else {
+        setComments((prev) => [
+          ...prev,
+          {
+            id: `comm-${Date.now()}`,
+            author: {
+              name: userDisplayName,
+              badge: "Member",
+              badgeColor: "#2563eb",
+              postCount: 1,
+            },
+            createdAt: "Just now",
+            content: saved,
+            upvotes: 1,
+          },
+        ]);
+      }
+      setCommentText("");
+      setSuccessNotice(true);
+      setTimeout(() => setSuccessNotice(false), 3000);
     } catch {
-      // Retain optimistic comment
+      setErrorMsg("Network error. Please try again.");
     } finally {
       setIsSubmitting(false);
-      setTimeout(() => setSuccessNotice(false), 3000);
     }
   };
 
   return (
-    <section className="mt-14 pt-10 border-t border-white/10" aria-label="Community Comments">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+    <section className="mt-6 pt-5 border-t border-white/10" aria-label="Community Comments">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
         <div>
           <div className="flex items-center gap-2 mb-1">
             <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse" />
@@ -152,21 +164,15 @@ export const LiveCommentsSection: React.FC<LiveCommentsSectionProps> = ({
 
       {/* Comment Input Card */}
       <div className="rounded-2xl bg-[#0e1320] border border-blue-500/30 p-5 shadow-xl mb-8">
-        {/* Gamer Status Pill */}
-        <div className="mb-3 flex items-center justify-between">
-          {currentGamer ? (
-            <div className="flex items-center gap-2">
+        <div className="mb-3 flex items-center justify-between gap-3">
+          {currentUser ? (
+            <div className="flex items-center gap-2.5">
               <div className="w-6 h-6 rounded-full bg-gradient-to-br from-blue-500 to-blue-700 flex items-center justify-center font-bold text-white text-[10px]">
-                {currentGamer.displayName?.charAt(0) || currentGamer.username.charAt(0)}
+                {userDisplayName.charAt(0).toUpperCase()}
               </div>
-              <span className="text-xs font-bold text-white">
-                {currentGamer.displayName || currentGamer.username}
-              </span>
-              <span
-                className="px-1.5 py-0.2 rounded text-[9px] font-bold text-white"
-                style={{ backgroundColor: currentGamer.badgeColor || "#2563eb" }}
-              >
-                {currentGamer.badge}
+              <span className="text-xs text-slate-300">
+                Commenting as{" "}
+                <strong className="text-white font-bold">{userDisplayName}</strong>
               </span>
             </div>
           ) : (
@@ -174,13 +180,14 @@ export const LiveCommentsSection: React.FC<LiveCommentsSectionProps> = ({
               <span className="text-xs text-slate-400">
                 Commenting as Guest.
               </span>
-              <button
-                type="button"
-                onClick={openAuthModal}
-                className="text-xs font-bold text-blue-400 hover:text-blue-300 underline cursor-pointer"
-              >
-                Sign in or 1-Click Demo &rarr;
-              </button>
+              {!isSessionPending && (
+                <Link
+                  href={`/login?callbackUrl=${encodeURIComponent(`/stories/${postSlug}`)}`}
+                  className="text-xs font-bold text-blue-400 hover:text-blue-300 underline underline-offset-2"
+                >
+                  Sign in &rarr;
+                </Link>
+              )}
             </div>
           )}
         </div>
@@ -190,26 +197,33 @@ export const LiveCommentsSection: React.FC<LiveCommentsSectionProps> = ({
             ✓ Comment posted!
           </div>
         )}
+        {authNotice && (
+          <div className="mb-3 p-3 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-2">
+            <span>You need to log in to post a comment.</span>
+            <Link
+              href={`/login?callbackUrl=${encodeURIComponent(`/stories/${postSlug}`)}`}
+              className="px-3 py-1 rounded-md bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs transition"
+            >
+              Sign in &rarr;
+            </Link>
+          </div>
+        )}
+        {errorMsg && (
+          <div className="mb-3 p-2.5 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-semibold">
+            {errorMsg}
+          </div>
+        )}
 
         <form onSubmit={handlePostComment} className="space-y-3">
-          {!currentGamer && (
-            <div>
-              <input
-                type="text"
-                value={guestAuthor}
-                onChange={(e) => setGuestAuthor(e.target.value)}
-                placeholder="Enter your GamerTag (e.g. Spartan117)"
-                className="w-full sm:w-64 px-3 py-2 bg-[#080b11] border border-white/10 rounded-lg text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
-              />
-            </div>
-          )}
-
           <div>
             <textarea
               required
               rows={3}
               value={commentText}
-              onChange={(e) => setCommentText(e.target.value)}
+              onChange={(e) => {
+                setCommentText(e.target.value);
+                if (authNotice) setAuthNotice(false);
+              }}
               placeholder="What are your thoughts on this story? Share your reaction..."
               className="w-full p-3 bg-[#080b11] border border-white/10 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 leading-relaxed font-sans"
             />
@@ -221,7 +235,7 @@ export const LiveCommentsSection: React.FC<LiveCommentsSectionProps> = ({
             </span>
             <button
               type="submit"
-              disabled={isSubmitting}
+              disabled={isSubmitting || isSessionPending}
               className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs tracking-wide shadow-md shadow-blue-600/30 transition-all cursor-pointer disabled:opacity-50"
             >
               {isSubmitting ? "Posting..." : "Post Comment"}

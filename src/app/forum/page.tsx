@@ -2,21 +2,36 @@
 
 import React, { useState, useMemo, useEffect } from "react";
 import Link from "next/link";
+import Image from "next/image";
 import Header from "../../components/Header";
 import Footer from "../../components/Footer";
 import { FORUM_CATEGORIES, FORUM_THREADS } from "../../data/forumData";
-import { ForumThread } from "../../types";
+import { ForumThread, Story, TrendingGame } from "../../types";
 import { useGamerAuth } from "../../context/GamerAuthContext";
+import { useSession } from "../../lib/authClient";
+
+interface ForumPostCard {
+  slug: string;
+  title: string;
+  label: string;
+  imageUrl: string;
+  description?: string;
+}
 
 export default function ForumPage() {
-  const { currentGamer, openAuthModal } = useGamerAuth();
+  const { currentGamer } = useGamerAuth();
+  const { data: session } = useSession();
+  const authUser = session?.user;
+  const authUserName =
+    authUser?.name?.trim() || authUser?.email?.split("@")[0] || "";
   const [threads, setThreads] = useState<ForumThread[]>(FORUM_THREADS);
+  const [postCards, setPostCards] = useState<ForumPostCard[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [activeSort, setActiveSort] = useState<"hot" | "latest" | "top">("hot");
   const [upvotedThreadIds, setUpvotedThreadIds] = useState<Set<string>>(new Set());
 
-  // Load latest threads from API on mount
+  // Load latest threads + post cards from API on mount
   useEffect(() => {
     fetch("/api/forum/threads")
       .then((res) => res.json())
@@ -26,6 +41,46 @@ export default function ForumPage() {
         }
       })
       .catch(() => {});
+
+    Promise.all([
+      fetch("/api/stories").then((r) => r.json()).catch(() => null),
+      fetch("/api/games").then((r) => r.json()).catch(() => null),
+    ]).then(([storiesRes, gamesRes]) => {
+      const seen = new Set<string>();
+      const cards: ForumPostCard[] = [];
+
+      const stories: Story[] = Array.isArray(storiesRes?.stories) ? storiesRes.stories : [];
+      for (const s of stories) {
+        if (s.isActive === false) continue;
+        const slug = (s.slug || s.id || "").trim();
+        if (!slug || seen.has(slug) || !s.imageUrl) continue;
+        seen.add(slug);
+        cards.push({
+          slug,
+          title: s.title,
+          label: s.category || "Story",
+          imageUrl: s.imageUrl,
+          description: s.description,
+        });
+      }
+
+      const games: TrendingGame[] = Array.isArray(gamesRes?.games) ? gamesRes.games : [];
+      for (const g of games) {
+        if (g.isActive === false) continue;
+        const slug = (g.slug || g.id || "").trim();
+        if (!slug || seen.has(slug) || !g.imageUrl) continue;
+        seen.add(slug);
+        cards.push({
+          slug,
+          title: g.title,
+          label: g.category || "Game Hub",
+          imageUrl: g.imageUrl,
+          description: g.description,
+        });
+      }
+
+      setPostCards(cards.slice(0, 6));
+    });
   }, []);
 
   // New Topic Modal State
@@ -129,13 +184,20 @@ export default function ForumPage() {
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/(^-|-$)+/g, "");
 
-    const authorDisplayName = currentGamer
+    const authorDisplayName = authUserName
+      ? authUserName
+      : currentGamer
       ? currentGamer.displayName || currentGamer.username
       : newAuthorName.trim() || "GamerPlayer";
 
+    const idSuffix =
+      typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID().slice(0, 8)
+        : String(threads.length + 1);
+
     const newThread: ForumThread = {
-      id: `thread-${Date.now()}`,
-      slug: slug || `discussion-${Date.now()}`,
+      id: `thread-${idSuffix}`,
+      slug: slug || `discussion-${idSuffix}`,
       title: newTitle.trim(),
       category: newCategory,
       gameTag: newGameTag.trim() || undefined,
@@ -200,183 +262,243 @@ export default function ForumPage() {
       <Header />
 
       <main className="flex-1 pb-20">
-        {/* Forum Top Hero Banner */}
-        <section className="relative border-b border-white/10 bg-gradient-to-b from-[#0e1322] via-[#0b0f19] to-[#080b11] pt-10 pb-12 sm:pb-14">
+        {/* Clean Forum Hero Banner */}
+        <section className="border-b border-white/[0.06] bg-gradient-to-b from-[#0d1424] via-[#0a0f1b] to-[#080b11] pt-10 pb-8">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6">
+            <div className="flex flex-col md:flex-row md:items-end justify-between gap-6">
               <div>
-                <div className="flex items-center gap-2 mb-2">
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold tracking-wider uppercase bg-blue-500/10 text-blue-400 border border-blue-500/30">
-                    <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse" />
-                    TheGamerX Community
-                  </span>
-                </div>
-                <h1 className="text-2xl sm:text-3xl lg:text-4xl font-black text-white tracking-tight">
-                  Official Gaming Forums
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-bold tracking-wider uppercase text-blue-400 mb-2">
+                  TheGamerX Community
+                </span>
+                <h1 className="text-3xl sm:text-4xl font-black text-white tracking-tight">
+                  Community Forums
                 </h1>
-                <p className="mt-2 text-sm sm:text-base text-slate-400 max-w-2xl leading-relaxed">
-                  Join real-time debates on breaking news, share boss combat builds, discuss PC hardware optimizations, and connect with fellow players.
+                <p className="mt-2 text-sm text-slate-400 max-w-xl leading-relaxed">
+                  Debate breaking gaming news, share builds and guides, compare hardware benchmarks, and talk with fellow players.
                 </p>
 
-                {/* Community Stats Pills */}
-                <div className="mt-5 flex flex-wrap items-center gap-3 sm:gap-4 text-xs font-semibold text-slate-400">
-                  <div className="flex items-center gap-1.5 bg-[#0e131f] border border-white/5 px-3 py-1.5 rounded-lg">
-                    <span className="text-blue-400 font-bold">{threads.length}</span>
-                    <span>Discussions</span>
-                  </div>
-                  <div className="flex items-center gap-1.5 bg-[#0e131f] border border-white/5 px-3 py-1.5 rounded-lg">
-                    <span className="text-emerald-400 font-bold">18.4k</span>
-                    <span>Replies</span>
-                  </div>
-                  <div className="flex items-center gap-1.5 bg-[#0e131f] border border-white/5 px-3 py-1.5 rounded-lg">
-                    <span className="text-purple-400 font-bold">4,890</span>
-                    <span>Gamers Registered</span>
-                  </div>
-                  <div className="flex items-center gap-1.5 bg-[#0e131f] border border-white/5 px-3 py-1.5 rounded-lg">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping inline-block" />
-                    <span className="text-white font-bold">342 Online</span>
-                  </div>
+                <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400">
+                  <span>
+                    <strong className="text-white font-semibold tabular-nums">{threads.length}</strong> discussions
+                  </span>
+                  <span className="text-slate-600">&bull;</span>
+                  <span>
+                    <strong className="text-white font-semibold tabular-nums">
+                      {threads.reduce((sum, t) => sum + (t.repliesCount || 0), 0)}
+                    </strong>{" "}
+                    replies
+                  </span>
+                  <span className="text-slate-600">&bull;</span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                    <strong className="text-emerald-400 font-semibold">342</strong> online
+                  </span>
                 </div>
               </div>
 
-              {/* Start Discussion CTA Button */}
-              <div className="flex items-center gap-3">
-                <button
-                  onClick={() => setIsNewTopicModalOpen(true)}
-                  className="flex items-center gap-2 px-5 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-sm tracking-wide shadow-lg shadow-blue-600/30 hover:shadow-blue-600/50 hover:scale-[1.02] active:scale-[0.98] transition-all cursor-pointer"
-                >
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 4v16m8-8H4" />
-                  </svg>
-                  <span>Start Discussion</span>
-                </button>
-              </div>
+              <button
+                onClick={() => setIsNewTopicModalOpen(true)}
+                className="flex-shrink-0 inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs tracking-wide shadow-md shadow-blue-600/25 transition-all cursor-pointer w-fit"
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 4v16m8-8H4" />
+                </svg>
+                <span>Start Discussion</span>
+              </button>
             </div>
 
-            {/* Live Search Bar */}
-            <div className="mt-8 max-w-3xl">
-              <div className="relative flex items-center">
-                <div className="absolute left-4 pointer-events-none text-slate-400">
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-                  </svg>
-                </div>
+            {/* Search & Categories Row */}
+            <div className="mt-7 flex flex-col lg:flex-row lg:items-center gap-4">
+              <div className="relative flex-1 max-w-md">
+                <svg
+                  className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  fill="none"
+                  stroke="currentColor"
+                  viewBox="0 0 24 24"
+                >
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                </svg>
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search discussions by topic, game title, or keyword..."
-                  className="w-full pl-11 pr-10 py-3.5 bg-[#0e131f]/90 border border-white/10 rounded-xl text-sm text-white placeholder-slate-400 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 shadow-inner"
+                  placeholder="Search discussions, games, or members..."
+                  className="w-full pl-10 pr-9 py-2.5 bg-[#080b11] border border-white/[0.08] rounded-xl text-xs sm:text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500/70 transition"
                 />
                 {searchQuery && (
                   <button
                     onClick={() => setSearchQuery("")}
-                    className="absolute right-3.5 text-slate-400 hover:text-white text-sm p-1 cursor-pointer"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs p-1 cursor-pointer"
                     aria-label="Clear search"
                   >
                     ✕
                   </button>
                 )}
               </div>
-            </div>
-          </div>
-        </section>
 
-        {/* Categories Bar */}
-        <section className="border-b border-white/5 bg-[#0b0f18]/60 sticky top-16 md:top-18 z-40 backdrop-blur-md">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <div className="flex items-center gap-2 overflow-x-auto py-3 no-scrollbar">
-              <button
-                onClick={() => setSelectedCategory("all")}
-                className={`flex-shrink-0 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                  selectedCategory === "all"
-                    ? "bg-blue-600 text-white shadow-md shadow-blue-600/30"
-                    : "bg-[#0e131f] text-slate-300 hover:text-white border border-white/5 hover:border-white/15"
-                }`}
-              >
-                🔥 All Topics ({threads.length})
-              </button>
-
-              {FORUM_CATEGORIES.map((cat) => (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
                 <button
-                  key={cat.id}
-                  onClick={() => setSelectedCategory(cat.slug)}
-                  className={`flex-shrink-0 flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                    selectedCategory === cat.slug
-                      ? "bg-blue-600 text-white shadow-md shadow-blue-600/30"
-                      : "bg-[#0e131f] text-slate-300 hover:text-white border border-white/5 hover:border-white/15"
+                  onClick={() => setSelectedCategory("all")}
+                  className={`flex-shrink-0 px-3.5 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    selectedCategory === "all"
+                      ? "bg-blue-600 text-white shadow-sm"
+                      : "bg-white/[0.03] text-slate-400 hover:text-white hover:bg-white/[0.07]"
                   }`}
                 >
-                  <span>{cat.icon}</span>
-                  <span>{cat.name}</span>
+                  All Topics
                 </button>
-              ))}
+
+                {FORUM_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat.id}
+                    onClick={() => setSelectedCategory(cat.slug)}
+                    className={`flex-shrink-0 px-3.5 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                      selectedCategory === cat.slug
+                        ? "bg-blue-600 text-white shadow-sm"
+                        : "bg-white/[0.03] text-slate-400 hover:text-white hover:bg-white/[0.07]"
+                    }`}
+                  >
+                    {cat.name}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         </section>
 
-        {/* Main Forum Body: Thread Feed + Community Sidebar */}
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-            {/* Left 8 Columns: Feed & Controls */}
+        {/* Post & Game Discussion Cards Showcase */}
+        {postCards.length > 0 && (
+          <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8">
+            <div className="flex flex-wrap items-end justify-between gap-3 mb-5">
+              <div>
+                <h2 className="text-lg sm:text-xl font-black text-white tracking-tight">
+                  Featured Discussion Hubs
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Pick a story or game to jump straight into its community forum.
+                </p>
+              </div>
+              <span className="text-xs text-slate-500">
+                <strong className="text-slate-300 font-semibold">{postCards.length}</strong> hubs
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+              {postCards.map((card) => {
+                const matched = threads.find(
+                  (t) => t.slug.toLowerCase() === card.slug.toLowerCase()
+                );
+                const replyCount = matched?.repliesCount || 0;
+                const topicCount = matched?.topics?.length || 0;
+
+                return (
+                  <Link
+                    key={card.slug}
+                    href={`/forum/${card.slug}`}
+                    className="group rounded-2xl bg-[#0c111b] border border-white/[0.07] hover:border-blue-500/40 overflow-hidden transition-all flex flex-col shadow-lg shadow-black/20"
+                  >
+                    <div className="relative w-full aspect-[16/9] bg-[#080b11] overflow-hidden">
+                      <Image
+                        src={card.imageUrl}
+                        alt={card.title}
+                        fill
+                        sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
+                        className="object-cover object-top group-hover:scale-105 transition-transform duration-500"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-[#0c111b] via-[#0c111b]/20 to-transparent" />
+                      <span className="absolute top-3 left-3 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-[#080b11]/80 backdrop-blur-sm text-blue-300 border border-blue-500/30">
+                        {card.label}
+                      </span>
+                    </div>
+
+                    <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+                      <div>
+                        <h3 className="text-sm sm:text-base font-bold text-white group-hover:text-blue-400 transition-colors line-clamp-2 leading-snug">
+                          {card.title}
+                        </h3>
+                        {card.description && (
+                          <p className="mt-1.5 text-xs text-slate-400 line-clamp-2 leading-relaxed">
+                            {card.description}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="pt-3 border-t border-white/[0.06] flex items-center justify-between text-[11px]">
+                        <div className="flex items-center gap-2 text-slate-400 tabular-nums">
+                          <span>
+                            <strong className="text-slate-200">{topicCount}</strong> topics
+                          </span>
+                          <span className="text-slate-600">&bull;</span>
+                          <span>
+                            <strong className="text-slate-200">{replyCount}</strong> replies
+                          </span>
+                        </div>
+                        <span className="font-bold text-blue-400 group-hover:translate-x-0.5 transition-transform">
+                          Join Forum &rarr;
+                        </span>
+                      </div>
+                    </div>
+                  </Link>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* Main Forum Body: Ongoing Discussions */}
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-10">
+          <div className="flex items-center gap-2.5 mb-5">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+            <h2 className="text-lg sm:text-xl font-black text-white tracking-tight">
+              Ongoing Discussions
+            </h2>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+            {/* Left 8 Columns: Thread Feed */}
             <div className="lg:col-span-8 space-y-4">
-              {/* Filter Sort Bar */}
-              <div className="flex items-center justify-between pb-3 border-b border-white/10">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-semibold text-slate-400">Sort by:</span>
-                  <div className="inline-flex rounded-lg bg-[#0e131f] p-0.5 border border-white/10">
+              {/* Sort Bar */}
+              <div className="flex items-center justify-between pb-3 border-b border-white/[0.06]">
+                <div className="inline-flex rounded-lg bg-[#0c111b] p-0.5 border border-white/[0.07]">
+                  {(
+                    [
+                      { id: "hot", label: "Hot" },
+                      { id: "latest", label: "Latest" },
+                      { id: "top", label: "Top" },
+                    ] as const
+                  ).map((sort) => (
                     <button
-                      onClick={() => setActiveSort("hot")}
-                      className={`px-3 py-1 rounded-md text-xs font-bold transition-all cursor-pointer ${
-                        activeSort === "hot"
+                      key={sort.id}
+                      onClick={() => setActiveSort(sort.id)}
+                      className={`px-3.5 py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+                        activeSort === sort.id
                           ? "bg-blue-600 text-white shadow-sm"
                           : "text-slate-400 hover:text-white"
                       }`}
                     >
-                      🔥 Hot
+                      {sort.label}
                     </button>
-                    <button
-                      onClick={() => setActiveSort("latest")}
-                      className={`px-3 py-1 rounded-md text-xs font-bold transition-all cursor-pointer ${
-                        activeSort === "latest"
-                          ? "bg-blue-600 text-white shadow-sm"
-                          : "text-slate-400 hover:text-white"
-                      }`}
-                    >
-                      ⚡ Latest
-                    </button>
-                    <button
-                      onClick={() => setActiveSort("top")}
-                      className={`px-3 py-1 rounded-md text-xs font-bold transition-all cursor-pointer ${
-                        activeSort === "top"
-                          ? "bg-blue-600 text-white shadow-sm"
-                          : "text-slate-400 hover:text-white"
-                      }`}
-                    >
-                      ⭐ Top
-                    </button>
-                  </div>
+                  ))}
                 </div>
 
-                <div className="text-xs text-slate-400 font-medium">
-                  Showing <span className="text-white font-bold">{filteredThreads.length}</span> threads
-                </div>
+                <span className="text-xs text-slate-500">
+                  <strong className="text-slate-300 font-semibold">{filteredThreads.length}</strong> threads
+                </span>
               </div>
 
-              {/* Thread Cards List */}
+              {/* Thread Cards */}
               {filteredThreads.length === 0 ? (
-                <div className="rounded-2xl bg-[#0e131f] border border-white/10 p-12 text-center">
-                  <span className="text-4xl">🎮</span>
-                  <h3 className="mt-3 text-lg font-bold text-white">No discussions found</h3>
-                  <p className="mt-1 text-xs text-slate-400 max-w-sm mx-auto">
-                    No threads matched your current filter or search criteria. Be the first player to start a discussion!
+                <div className="rounded-2xl bg-[#0c111b] border border-dashed border-white/10 p-12 text-center">
+                  <h3 className="text-base font-bold text-white">No discussions found</h3>
+                  <p className="mt-1.5 text-xs text-slate-400 max-w-sm mx-auto">
+                    Try adjusting your search or category filter, or start a new thread.
                   </p>
                   <button
                     onClick={() => {
                       setSelectedCategory("all");
                       setSearchQuery("");
                     }}
-                    className="mt-4 px-4 py-2 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-bold border border-blue-500/30 transition-all cursor-pointer"
+                    className="mt-4 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition cursor-pointer"
                   >
                     Reset filters
                   </button>
@@ -389,114 +511,94 @@ export default function ForumPage() {
                     return (
                       <article
                         key={thread.id}
-                        className={`group relative rounded-xl bg-[#0e131f] border transition-all duration-200 p-4 sm:p-5 hover:bg-[#121929] ${
+                        className={`group rounded-2xl bg-[#0c111b] hover:bg-[#101726] border transition-all p-4 sm:p-5 ${
                           thread.isPinned
-                            ? "border-blue-500/40 shadow-sm shadow-blue-500/10 bg-gradient-to-r from-blue-950/20 via-[#0e131f] to-[#0e131f]"
-                            : "border-white/5 hover:border-blue-500/30"
+                            ? "border-white/[0.08] border-l-2 border-l-blue-500"
+                            : "border-white/[0.06] hover:border-white/[0.14]"
                         }`}
                       >
-                        <div className="flex items-start gap-3 sm:gap-4">
-                          {/* Upvote Pill Button */}
+                        <div className="flex items-start gap-4">
+                          {/* Upvote Button */}
                           <button
                             onClick={(e) => handleToggleUpvote(thread.id, e)}
-                            className={`flex flex-col items-center justify-center min-w-[42px] sm:min-w-[46px] py-2 px-1.5 rounded-xl border transition-all cursor-pointer ${
+                            className={`flex flex-col items-center justify-center w-11 py-2 rounded-xl border transition-all cursor-pointer flex-shrink-0 ${
                               isUpvoted
-                                ? "bg-blue-600/20 border-blue-500 text-blue-400 shadow-sm shadow-blue-500/20"
-                                : "bg-[#090d16] border-white/10 text-slate-400 hover:text-white hover:border-blue-500/40"
+                                ? "bg-blue-600/20 border-blue-500/60 text-blue-300"
+                                : "bg-[#080b11] border-white/[0.07] text-slate-400 hover:text-white hover:border-white/20"
                             }`}
                             aria-label="Upvote this thread"
                           >
                             <svg
-                              className={`w-4 h-4 transition-transform group-hover:-translate-y-0.5 ${
-                                isUpvoted ? "text-blue-400 stroke-[3]" : "text-slate-400"
-                              }`}
+                              className="w-4 h-4"
                               fill="none"
                               stroke="currentColor"
                               viewBox="0 0 24 24"
                             >
                               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 15l7-7 7 7" />
                             </svg>
-                            <span className="text-xs font-black tracking-tight mt-1">
+                            <span className="text-xs font-bold tabular-nums mt-0.5">
                               {thread.upvotes}
                             </span>
                           </button>
 
-                          {/* Thread Body */}
+                          {/* Body */}
                           <div className="flex-1 min-w-0">
-                            {/* Badges Row */}
-                            <div className="flex flex-wrap items-center gap-2 mb-2">
+                            <div className="flex flex-wrap items-center gap-2 mb-1.5">
                               {thread.isPinned && (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-black tracking-wider uppercase bg-blue-500/20 text-blue-300 border border-blue-500/40">
-                                  📌 Pinned
+                                <span className="px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider bg-blue-500/15 text-blue-300">
+                                  Pinned
                                 </span>
                               )}
-
-                              <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-slate-800 text-slate-300 border border-white/5">
+                              <span className="px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider bg-white/[0.06] text-slate-300">
                                 {thread.category}
                               </span>
-
                               {thread.gameTag && (
-                                <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-blue-900/40 text-blue-300 border border-blue-500/20">
+                                <span className="px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider bg-blue-600/15 text-blue-300">
                                   #{thread.gameTag}
                                 </span>
                               )}
                             </div>
 
-                            {/* Thread Headline */}
-                            <h2 className="text-sm sm:text-base font-bold text-white group-hover:text-blue-400 transition-colors leading-snug">
+                            <h2 className="text-base font-bold text-white group-hover:text-blue-400 transition-colors leading-snug">
                               <Link href={`/forum/${thread.slug}`} className="focus:outline-none">
                                 {thread.title}
                               </Link>
                             </h2>
 
-                            {/* Short Excerpt */}
-                            <p className="mt-1.5 text-xs text-slate-400 line-clamp-2 leading-relaxed">
-                              {thread.content.replace(/[#*`_>]/g, "").slice(0, 160)}...
+                            <p className="mt-1 text-xs text-slate-400 line-clamp-2 leading-relaxed">
+                              {thread.content.replace(/[#*`_>]/g, "").slice(0, 160)}
                             </p>
 
-                            {/* Author & Stats Row */}
-                            <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400 pt-2.5 border-t border-white/5">
+                            <div className="mt-3 pt-2.5 border-t border-white/[0.05] flex flex-wrap items-center justify-between gap-3 text-[11px] text-slate-500">
                               <div className="flex items-center gap-2">
-                                <div className="w-5 h-5 rounded-full bg-gradient-to-br from-blue-500 to-blue-700 flex items-center justify-center font-bold text-[10px] text-white">
-                                  {thread.author.name.charAt(0)}
+                                <div className="w-5 h-5 rounded-full bg-slate-800 border border-white/10 flex items-center justify-center font-bold text-[9px] text-blue-300">
+                                  {thread.author.name.charAt(0).toUpperCase()}
                                 </div>
                                 <span className="font-semibold text-slate-300">
                                   {thread.author.name}
                                 </span>
-
-                                {thread.author.badge && (
-                                  <span
-                                    className="px-1.5 py-0.2 rounded text-[9px] font-bold text-white"
-                                    style={{
-                                      backgroundColor: thread.author.badgeColor || "#2563eb",
-                                    }}
-                                  >
-                                    {thread.author.badge}
-                                  </span>
-                                )}
-
-                                <span className="text-slate-500">&bull;</span>
-                                <span className="text-slate-500">{thread.createdAt}</span>
+                                <span>&bull;</span>
+                                <span>{thread.createdAt}</span>
                               </div>
 
-                              <div className="flex items-center gap-4 text-[11px] text-slate-400 font-medium">
-                                <span className="flex items-center gap-1.5">
-                                  <svg className="w-3.5 h-3.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <div className="flex items-center gap-4 tabular-nums">
+                                <span className="inline-flex items-center gap-1">
+                                  <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
                                   </svg>
-                                  <span className="font-bold text-slate-300">{thread.repliesCount}</span> replies
+                                  <strong className="text-slate-300 font-semibold">{thread.repliesCount}</strong>
                                 </span>
 
-                                <span className="flex items-center gap-1">
-                                  <svg className="w-3.5 h-3.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <span className="inline-flex items-center gap-1">
+                                  <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
                                   </svg>
                                   <span>{thread.views.toLocaleString()}</span>
                                 </span>
 
-                                <span className="hidden sm:inline text-slate-500">
-                                  Active {thread.lastActivity}
+                                <span className="hidden sm:inline">
+                                  {thread.lastActivity}
                                 </span>
                               </div>
                             </div>
@@ -509,20 +611,20 @@ export default function ForumPage() {
               )}
             </div>
 
-            {/* Right 4 Columns: Widgets */}
-            <div className="lg:col-span-4 space-y-6">
-              {/* Trending Game Hubs Widget */}
-              <div className="rounded-xl bg-[#0e131f] border border-white/10 p-5">
-                <div className="flex items-center justify-between mb-4">
-                  <h3 className="text-xs font-black uppercase tracking-wider text-white flex items-center gap-2">
-                    <span>🎮</span> Trending Game Hubs
+            {/* Sticky Right Sidebar */}
+            <aside className="lg:col-span-4 space-y-5 lg:sticky lg:top-24">
+              {/* Trending Game Hubs */}
+              <div className="rounded-2xl bg-[#0c111b] border border-white/[0.07] p-5">
+                <div className="flex items-center justify-between mb-3.5">
+                  <h3 className="text-xs font-black uppercase tracking-wider text-white">
+                    Trending Hubs
                   </h3>
-                  <Link href="/#trending" className="text-[11px] font-bold text-blue-400 hover:text-blue-300">
+                  <Link href="/#trending" className="text-[11px] font-semibold text-blue-400 hover:text-blue-300">
                     View all &rarr;
                   </Link>
                 </div>
 
-                <div className="space-y-2.5">
+                <div className="space-y-2">
                   {[
                     { name: "GTA VI", count: "142 discussions", color: "from-pink-600 to-rose-700" },
                     { name: "Elden Ring", count: "98 discussions", color: "from-amber-600 to-yellow-700" },
@@ -533,10 +635,10 @@ export default function ForumPage() {
                     <button
                       key={hub.name}
                       onClick={() => setSearchQuery(hub.name)}
-                      className="w-full flex items-center justify-between p-2.5 rounded-lg bg-[#090d16] hover:bg-slate-800/60 border border-white/5 transition-all text-left cursor-pointer group"
+                      className="w-full flex items-center justify-between p-2.5 rounded-xl bg-[#080b11] hover:bg-white/[0.04] border border-white/[0.05] transition-all text-left cursor-pointer group"
                     >
-                      <div className="flex items-center gap-2.5">
-                        <div className={`w-7 h-7 rounded-md bg-gradient-to-br ${hub.color} flex items-center justify-center text-xs font-black text-white shadow-sm`}>
+                      <div className="flex items-center gap-3">
+                        <div className={`w-8 h-8 rounded-lg bg-gradient-to-br ${hub.color} flex items-center justify-center text-xs font-black text-white`}>
                           {hub.name.charAt(0)}
                         </div>
                         <div>
@@ -546,7 +648,7 @@ export default function ForumPage() {
                           <p className="text-[10px] text-slate-500">{hub.count}</p>
                         </div>
                       </div>
-                      <span className="text-slate-500 group-hover:text-blue-400 text-xs transition-colors">
+                      <span className="text-slate-600 group-hover:text-blue-400 text-xs transition-colors">
                         &rarr;
                       </span>
                     </button>
@@ -554,10 +656,10 @@ export default function ForumPage() {
                 </div>
               </div>
 
-              {/* Top Contributors Leaderboard */}
-              <div className="rounded-xl bg-[#0e131f] border border-white/10 p-5">
-                <h3 className="text-xs font-black uppercase tracking-wider text-white mb-4 flex items-center gap-2">
-                  <span>👑</span> Top Contributors
+              {/* Top Contributors */}
+              <div className="rounded-2xl bg-[#0c111b] border border-white/[0.07] p-5">
+                <h3 className="text-xs font-black uppercase tracking-wider text-white mb-3.5">
+                  Top Contributors
                 </h3>
 
                 <div className="space-y-3">
@@ -569,47 +671,42 @@ export default function ForumPage() {
                   ].map((user) => (
                     <div key={user.name} className="flex items-center justify-between text-xs">
                       <div className="flex items-center gap-2.5">
-                        <span className={`w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] ${
-                          user.rank === 1 ? "bg-amber-500/20 text-amber-400 border border-amber-500/40" :
-                          user.rank === 2 ? "bg-slate-400/20 text-slate-300 border border-slate-400/40" :
-                          "bg-orange-500/20 text-orange-400 border border-orange-500/40"
-                        }`}>
+                        <span
+                          className={`w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] ${
+                            user.rank === 1
+                              ? "bg-amber-500/20 text-amber-300"
+                              : user.rank === 2
+                              ? "bg-slate-400/20 text-slate-300"
+                              : "bg-white/[0.06] text-slate-400"
+                          }`}
+                        >
                           {user.rank}
                         </span>
                         <div>
-                          <p className="font-bold text-slate-200">{user.name}</p>
-                          <p className="text-[10px] text-blue-400">{user.badge}</p>
+                          <p className="font-semibold text-slate-200">{user.name}</p>
+                          <p className="text-[10px] text-slate-500">{user.badge}</p>
                         </div>
                       </div>
-                      <span className="font-mono text-[11px] font-bold text-slate-400">
-                        {user.karma} pts
+                      <span className="font-mono text-[11px] font-semibold text-slate-400 tabular-nums">
+                        {user.karma.toLocaleString()} pts
                       </span>
                     </div>
                   ))}
                 </div>
               </div>
 
-              {/* Forum Guidelines */}
-              <div className="rounded-xl bg-gradient-to-br from-[#0e131f] to-[#12182b] border border-blue-500/20 p-5">
-                <h3 className="text-xs font-black uppercase tracking-wider text-blue-400 mb-3 flex items-center gap-1.5">
-                  <span>🛡️</span> Community Guidelines
+              {/* Guidelines */}
+              <div className="rounded-2xl bg-[#0c111b] border border-white/[0.06] p-5">
+                <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-300 mb-2.5">
+                  Community Guidelines
                 </h3>
-                <ul className="space-y-2 text-xs text-slate-400 leading-relaxed">
-                  <li className="flex items-start gap-2">
-                    <span className="text-blue-500">&bull;</span>
-                    <span>Wrap campaign spoilers in spoiler tags.</span>
-                  </li>
-                  <li className="flex items-start gap-2">
-                    <span className="text-blue-500">&bull;</span>
-                    <span>No flame wars or platform elitism.</span>
-                  </li>
-                  <li className="flex items-start gap-2">
-                    <span className="text-blue-500">&bull;</span>
-                    <span>Verify hardware leak sources before posting.</span>
-                  </li>
+                <ul className="space-y-1.5 text-[11px] text-slate-500 leading-relaxed">
+                  <li>&bull; Wrap campaign spoilers in spoiler tags.</li>
+                  <li>&bull; Keep discussions respectful — no flame wars.</li>
+                  <li>&bull; Cite leak sources when posting rumors or specs.</li>
                 </ul>
               </div>
-            </div>
+            </aside>
           </div>
         </div>
       </main>
@@ -687,43 +784,33 @@ export default function ForumPage() {
                   </div>
                 </div>
 
-                {/* Gamer Profile Context Banner in Modal */}
-                <div className="p-3 rounded-xl bg-[#080b11] border border-white/5 flex items-center justify-between">
-                  {currentGamer ? (
+                {/* User Context Banner in Modal */}
+                <div className="p-3 rounded-xl bg-[#080b11] border border-white/[0.06] flex items-center justify-between">
+                  {authUser ? (
                     <div className="flex items-center gap-2">
-                      <div className="w-6 h-6 rounded-md bg-blue-600 flex items-center justify-center text-xs font-bold text-white">
-                        {currentGamer.displayName?.charAt(0) || currentGamer.username.charAt(0)}
+                      <div className="w-6 h-6 rounded-full bg-blue-600 flex items-center justify-center text-xs font-bold text-white">
+                        {authUserName.charAt(0).toUpperCase()}
                       </div>
                       <span className="text-xs text-slate-300">
-                        Posting as <strong className="text-white">@{currentGamer.username}</strong>
-                      </span>
-                      <span
-                        className="px-1.5 py-0.2 rounded text-[9px] font-bold text-white"
-                        style={{ backgroundColor: currentGamer.badgeColor || "#2563eb" }}
-                      >
-                        {currentGamer.badge}
+                        Posting as <strong className="text-white">{authUserName}</strong>
                       </span>
                     </div>
                   ) : (
                     <div className="flex items-center justify-between w-full">
                       <span className="text-xs text-slate-400">
-                        Posting as Guest. Want gamer badges?
+                        Posting as Guest.
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsNewTopicModalOpen(false);
-                          openAuthModal();
-                        }}
-                        className="text-xs font-bold text-blue-400 hover:text-blue-300 underline cursor-pointer"
+                      <Link
+                        href="/login?callbackUrl=/forum"
+                        className="text-xs font-semibold text-blue-400 hover:text-blue-300 underline underline-offset-2"
                       >
-                        Sign in or 1-Click Demo &rarr;
-                      </button>
+                        Sign in &rarr;
+                      </Link>
                     </div>
                   )}
                 </div>
 
-                {!currentGamer && (
+                {!authUser && (
                   <div>
                     <label className="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">
                       Your Gamer Handle / Username

@@ -82,7 +82,7 @@ export const Hero: React.FC<HeroProps> = ({ slides = HERO_SLIDES }) => {
                   ? currentSlide.ctaLink
                   : `/stories/${currentSlide.slug || currentSlide.id}`
               }
-              className="inline-flex items-center justify-center gap-2.5 px-6 py-3 rounded-md bg-transparent border border-white/20 text-white hover:bg-white hover:text-black hover:border-white font-bold text-xs uppercase tracking-widest transition-all duration-200 group shadow-lg shadow-black/40 w-fit"
+              className="inline-flex items-center justify-center gap-2.5 px-6 py-3 rounded-lg bg-blue-600 hover:bg-blue-500 border border-blue-400/30 text-white font-bold text-xs uppercase tracking-widest transition-all duration-200 group shadow-lg shadow-blue-600/30 hover:shadow-blue-500/50 w-fit"
             >
               <span>{currentSlide.ctaText}</span>
               <span className="transform transition-transform duration-200 group-hover:translate-x-1">
