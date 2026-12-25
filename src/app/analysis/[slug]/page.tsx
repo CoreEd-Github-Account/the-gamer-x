@@ -231,7 +231,7 @@ export default async function AnalysisPage({ params }: AnalysisPageProps) {
               </p>
             </div>
             <Link
-              href="/forum"
+              href={`/forum/${article.slug || article.id}`}
               className="flex-shrink-0 inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs tracking-wide shadow-md shadow-blue-600/30 hover:shadow-blue-600/50 hover:scale-[1.02] active:scale-[0.98] transition-all cursor-pointer"
             >
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">

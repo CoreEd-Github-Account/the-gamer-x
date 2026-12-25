@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { toggleThreadReaction, toggleThreadUpvote } from "@/lib/forum";
+import {
+  ensureForumThreadForSlug,
+  toggleThreadReaction,
+  toggleThreadUpvote,
+} from "@/lib/forum";
 
 export async function POST(
   req: NextRequest,
@@ -9,6 +13,14 @@ export async function POST(
     const { slug } = await params;
     const body = await req.json();
     const { action, reactionType, increment } = body;
+
+    const { thread: ensured } = await ensureForumThreadForSlug(slug);
+    if (!ensured) {
+      return NextResponse.json(
+        { success: false, message: "Discussion thread not found" },
+        { status: 404 }
+      );
+    }
 
     if (action === "upvote") {
       const updated = await toggleThreadUpvote(slug, Boolean(increment));

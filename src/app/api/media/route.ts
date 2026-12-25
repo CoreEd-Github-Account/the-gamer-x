@@ -20,8 +20,11 @@ export async function GET(req: NextRequest) {
 
   try {
     const { searchParams } = new URL(req.url);
-    const folder = searchParams.get("path") || "/thegamerx";
-    const files = await listImageKitFiles({ path: folder, limit: 100 });
+    const folder = searchParams.get("path");
+    const files = await listImageKitFiles({
+      path: folder && folder !== "all" && folder !== "/thegamerx" ? folder : undefined,
+      limit: 100,
+    });
     return NextResponse.json({
       success: true,
       files,

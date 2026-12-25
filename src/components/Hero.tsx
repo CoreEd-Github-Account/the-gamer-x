@@ -10,18 +10,21 @@ interface HeroProps {
   slides?: HeroSlide[];
 }
 
+const MAX_HERO_SLIDES = 10;
+
 export const Hero: React.FC<HeroProps> = ({ slides = HERO_SLIDES }) => {
-  const activeSlides = slides && slides.length > 0 ? slides : HERO_SLIDES;
+  const activeSlides = (slides && slides.length > 0 ? slides : HERO_SLIDES).slice(0, MAX_HERO_SLIDES);
   const [activeSlideIndex, setActiveSlideIndex] = useState(0);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
 
-  const currentSlide = activeSlides[activeSlideIndex] || activeSlides[0];
+  const safeSlideIndex = activeSlideIndex < activeSlides.length ? activeSlideIndex : 0;
+  const currentSlide = activeSlides[safeSlideIndex] || activeSlides[0];
   const isImgError = currentSlide.imageUrl ? failedImages[currentSlide.imageUrl] : true;
 
   return (
-    <section className="relative w-full flex flex-col sm:flex-row sm:items-end overflow-hidden bg-[#080b11] sm:min-h-[580px] lg:min-h-[640px]">
+    <section className="relative w-full flex flex-col sm:flex-row sm:items-end overflow-hidden bg-[#080b11] sm:h-[calc(100vh-4.5rem)] sm:min-h-[560px] sm:max-h-[820px]">
       {/* Background Graphic & Image with Fallback */}
-      <div className="relative sm:absolute inset-0 z-0 w-full aspect-[16/9] sm:aspect-auto sm:h-full overflow-hidden">
+      <div className="relative sm:absolute inset-0 z-0 w-full aspect-[16/9] sm:aspect-auto sm:h-full overflow-hidden bg-[#080b11]">
         {!isImgError && currentSlide.imageUrl ? (
           <Image
             src={currentSlide.imageUrl}
@@ -36,7 +39,7 @@ export const Hero: React.FC<HeroProps> = ({ slides = HERO_SLIDES }) => {
                 }));
               }
             }}
-            className="object-cover object-center scale-100 transition-transform duration-700 ease-out"
+            className="object-cover sm:object-contain object-top sm:object-right scale-100 transition-transform duration-700 ease-out"
           />
         ) : (
           <div className="w-full h-full bg-gradient-to-br from-[#121829] via-[#1c142b] to-[#080b11]">
@@ -45,10 +48,10 @@ export const Hero: React.FC<HeroProps> = ({ slides = HERO_SLIDES }) => {
           </div>
         )}
 
-        {/* Cinematic Multi-layered Vignette & Gradients */}
-        <div className="absolute inset-0 bg-gradient-to-t from-[#080b11] via-[#080b11]/40 sm:via-[#080b11]/50 to-transparent" />
-        <div className="absolute inset-0 hidden sm:block bg-gradient-to-r from-[#080b11]/90 via-[#080b11]/50 to-transparent" />
-        <div className="absolute inset-x-0 bottom-0 h-16 sm:h-36 bg-gradient-to-t from-[#080b11] to-transparent" />
+        {/* Lighter Cinematic Gradients (keeps image bright & readable) */}
+        <div className="absolute inset-0 bg-gradient-to-t from-[#080b11]/90 via-[#080b11]/20 sm:via-[#080b11]/25 to-transparent" />
+        <div className="absolute inset-0 hidden sm:block bg-gradient-to-r from-[#080b11]/75 via-[#080b11]/25 to-transparent" />
+        <div className="absolute inset-x-0 bottom-0 h-14 sm:h-28 bg-gradient-to-t from-[#080b11] to-transparent" />
       </div>
 
       {/* Hero Foreground Content */}
@@ -94,7 +97,7 @@ export const Hero: React.FC<HeroProps> = ({ slides = HERO_SLIDES }) => {
               aria-label="Hero Slides"
             >
               {activeSlides.map((slide, idx) => {
-                const isActive = idx === activeSlideIndex;
+                const isActive = idx === safeSlideIndex;
                 return (
                   <button
                     key={slide.id || idx}

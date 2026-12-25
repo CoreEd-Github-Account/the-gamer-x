@@ -3,6 +3,8 @@ import { HeroSlide } from "../types";
 import { HERO_SLIDES } from "../data/landingData";
 import { getStories, saveStories } from "./stories";
 
+export const MAX_HERO_SLIDES = 10;
+
 /**
  * Generates a clean URL slug from text.
  */
@@ -48,9 +50,10 @@ Stay locked into **TheGamerX** for continuous coverage, benchmark breakdowns, an
 export async function getHeroSlides(): Promise<HeroSlide[]> {
   try {
     const stories = await getStories({ activeOnly: true });
-    const heroStories = stories.filter((s) => s.isHero);
+    const heroStories = stories.filter((s) => s.isHero).slice(0, MAX_HERO_SLIDES);
 
-    const sourceStories = heroStories.length > 0 ? heroStories : stories.slice(0, 3);
+    const sourceStories =
+      heroStories.length > 0 ? heroStories : stories.slice(0, Math.min(3, MAX_HERO_SLIDES));
 
     if (sourceStories.length > 0) {
       return sourceStories.map((story, index) => {
@@ -64,7 +67,7 @@ export async function getHeroSlides(): Promise<HeroSlide[]> {
           description: story.heroDescription || story.description || "",
           ctaText: story.heroCtaText || "READ FULL STORY",
           ctaLink: `/stories/${slug}`,
-          imageUrl: story.heroImageUrl || story.imageUrl || "/images/hero/gta6-trailer.jpg",
+          imageUrl: story.imageUrl || "/images/hero/gta6-trailer.jpg",
           imageAlt: story.title,
           content: story.content || generateDefaultMarkdown(story.title, story.heroBadge || "FEATURED STORY", story.description || ""),
         };
@@ -75,7 +78,7 @@ export async function getHeroSlides(): Promise<HeroSlide[]> {
   }
 
   // Final fallback to hardcoded slides
-  return HERO_SLIDES.map((slide) => {
+  return HERO_SLIDES.slice(0, MAX_HERO_SLIDES).map((slide) => {
     const slug = slide.id || slugify(slide.title);
     return {
       ...slide,

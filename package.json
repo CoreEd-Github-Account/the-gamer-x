@@ -9,6 +9,7 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "better-auth": "^1.7.32",
     "marked": "^18.1.2",
     "next": "16.3.6",
     "pg": "^8.23.1",

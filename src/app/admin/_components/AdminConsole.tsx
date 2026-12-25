@@ -107,6 +107,7 @@ export default function AdminConsole({
   const [modalStory, setModalStory] = useState<Story | null>(null);
   const [modalStoryIdx, setModalStoryIdx] = useState<number | null>(null); // null = new story
   const [modalMarkdownTab, setModalMarkdownTab] = useState<"write" | "preview">("write");
+  const [isHeroNumberDropdownOpen, setIsHeroNumberDropdownOpen] = useState(false);
   const [storySearchQuery, setStorySearchQuery] = useState("");
   const [storySearchColumn, setStorySearchColumn] = useState<"all" | "title" | "category" | "slug">("all");
   const [storyFilter, setStoryFilter] = useState<"all" | "active" | "inactive" | "hero" | "lead">("all");
@@ -126,9 +127,6 @@ export default function AdminConsole({
       window.removeEventListener("keydown", handleKey);
     };
   }, [openMenuKey]);
-
-  const modalFileInputRef = useRef<HTMLInputElement>(null);
-  const modalHeroFileInputRef = useRef<HTMLInputElement>(null);
 
   // -----------------------------------------------------------------
   // 2. Trending Games (List & Modal) state
@@ -223,6 +221,13 @@ export default function AdminConsole({
   const [editingMediaFile, setEditingMediaFile] = useState<ImageKitFile | null>(null);
   const [editingMediaTags, setEditingMediaTags] = useState("");
   const mediaUploadInputRef = useRef<HTMLInputElement>(null);
+
+  // Reusable ImageKit Media Picker Modal (used by all article/item modals)
+  const [mediaPickerTarget, setMediaPickerTarget] = useState<{
+    label: string;
+    onSelect: (url: string) => void;
+  } | null>(null);
+  const [mediaPickerSearch, setMediaPickerSearch] = useState("");
 
   // Shared file upload state
   const [isUploading, setIsUploading] = useState(false);
@@ -407,11 +412,11 @@ export default function AdminConsole({
     await saveCategoriesToServer(next, `Category "${cat.name}" deleted.`);
   }
 
-  // Fetch ImageKit media files
+  // Fetch ImageKit media files (all folders)
   async function loadMedia() {
     setIsLoadingMedia(true);
     try {
-      const res = await fetch("/api/media?path=/thegamerx");
+      const res = await fetch("/api/media");
       const data = await res.json();
       if (data.success && Array.isArray(data.files)) {
         setMediaFiles(data.files);
@@ -420,6 +425,14 @@ export default function AdminConsole({
       // silently fallback
     } finally {
       setIsLoadingMedia(false);
+    }
+  }
+
+  function openMediaPicker(label: string, onSelect: (url: string) => void) {
+    setMediaPickerSearch("");
+    setMediaPickerTarget({ label, onSelect });
+    if (mediaFiles.length === 0) {
+      loadMedia();
     }
   }
 
@@ -757,8 +770,22 @@ export default function AdminConsole({
     setIsStoryModalOpen(true);
   }
 
+  function getNextAvailableHeroNumber(excludeIdx: number | null): string {
+    const taken = new Set(
+      stories
+        .filter((s, i) => i !== excludeIdx && s.isHero)
+        .map((s) => String(parseInt(s.heroNumber || "", 10)).padStart(2, "0"))
+    );
+    for (let n = 1; n <= 10; n++) {
+      const num = String(n).padStart(2, "0");
+      if (!taken.has(num)) return num;
+    }
+    return "01";
+  }
+
   function closeStoryModal() {
     setIsStoryModalOpen(false);
+    setIsHeroNumberDropdownOpen(false);
     setModalStory(null);
     setModalStoryIdx(null);
   }
@@ -786,16 +813,23 @@ export default function AdminConsole({
   }
 
   function toggleModalHero() {
+    if (!modalStory) return;
+    const nextIsHero = !modalStory.isHero;
+    const heroStoriesCount = stories.filter((s, i) => i !== modalStoryIdx && s.isHero).length;
+    if (nextIsHero && heroStoriesCount >= 10) {
+      setSaveMessage({
+        type: "error",
+        text: "Hero Carousel is limited to 10 stories. Remove one before adding another.",
+      });
+      return;
+    }
+    const availableHeroNum = getNextAvailableHeroNumber(modalStoryIdx);
     setModalStory((prev) => {
       if (!prev) return prev;
-      const nextIsHero = !prev.isHero;
-      const heroStoriesCount = stories.filter((s, i) => i !== modalStoryIdx && s.isHero).length;
       return {
         ...prev,
         isHero: nextIsHero,
-        heroNumber: nextIsHero
-          ? prev.heroNumber || String(heroStoriesCount + 1).padStart(2, "0")
-          : prev.heroNumber,
+        heroNumber: nextIsHero ? prev.heroNumber || availableHeroNum : prev.heroNumber,
         heroBadge: nextIsHero ? (prev.heroBadge || "Featured story") : prev.heroBadge,
         heroCtaText: nextIsHero ? (prev.heroCtaText || "Read full story") : prev.heroCtaText,
         heroImageUrl: nextIsHero ? (prev.heroImageUrl || prev.imageUrl || "/images/hero/gta6-trailer.jpg") : prev.heroImageUrl,
@@ -821,37 +855,6 @@ export default function AdminConsole({
       textarea.focus();
       textarea.setSelectionRange(start + prefix.length, start + prefix.length + selected.length);
     }, 0);
-  }
-
-  async function handleModalImageUpload(e: React.ChangeEvent<HTMLInputElement>, targetField: "imageUrl" | "heroImageUrl") {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    setUploadError("");
-    setIsUploading(true);
-
-    try {
-      const formData = new FormData();
-      formData.append("file", file);
-
-      const res = await fetch("/api/upload", {
-        method: "POST",
-        body: formData,
-      });
-
-      const data = await res.json();
-      if (res.ok && data.success) {
-        updateModalStory(targetField, data.url);
-      } else {
-        setUploadError(data.message || "Failed to upload image");
-      }
-    } catch {
-      setUploadError("Image upload failed. Please try again.");
-    } finally {
-      setIsUploading(false);
-      if (modalFileInputRef.current) modalFileInputRef.current.value = "";
-      if (modalHeroFileInputRef.current) modalHeroFileInputRef.current.value = "";
-    }
   }
 
   async function handleSaveModalStory() {
@@ -947,11 +950,19 @@ export default function AdminConsole({
     const nextIsHero = !target.isHero;
     const heroCountOther = next.filter((s, i) => i !== idx && s.isHero).length;
 
+    if (nextIsHero && heroCountOther >= 10) {
+      setSaveMessage({
+        type: "error",
+        text: "Hero Carousel is limited to 10 stories. Remove one before adding another.",
+      });
+      return;
+    }
+
     next[idx] = {
       ...target,
       isHero: nextIsHero,
       heroNumber: nextIsHero
-        ? target.heroNumber || String(heroCountOther + 1).padStart(2, "0")
+        ? target.heroNumber || getNextAvailableHeroNumber(idx)
         : target.heroNumber,
       heroBadge: nextIsHero ? (target.heroBadge || "Featured story") : target.heroBadge,
       heroCtaText: nextIsHero ? (target.heroCtaText || "Read full story") : target.heroCtaText,
@@ -1805,10 +1816,10 @@ export default function AdminConsole({
   // 1. Loading screen
   if (checkingAuth) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#09090b]">
+      <div className="min-h-screen flex items-center justify-center bg-[#080b11]">
         <div className="flex flex-col items-center gap-3">
-          <div className="w-7 h-7 border-2 border-zinc-700 border-t-zinc-200 rounded-full animate-spin" />
-          <span className="text-xs text-zinc-400">Loading console...</span>
+          <div className="w-7 h-7 border-2 border-slate-700 border-t-blue-500 rounded-full animate-spin" />
+          <span className="text-xs text-slate-400">Loading console...</span>
         </div>
       </div>
     );
@@ -1817,11 +1828,11 @@ export default function AdminConsole({
   // 2. Clean, Quiet Login Screen with Exact Logo
   if (!isAuthenticated) {
     return (
-      <div className="min-h-screen flex items-center justify-center p-6 bg-[#09090b]">
+      <div className="min-h-screen flex items-center justify-center p-6 bg-[#080b11]">
         <div className="w-full max-w-sm">
           {/* Exact Brand Logo matching Header.tsx */}
           <div className="flex items-center justify-center gap-3 mb-8">
-            <div className="relative flex items-center justify-center w-10 h-10 rounded-lg overflow-hidden border border-zinc-800 bg-[#09090b]">
+            <div className="relative flex items-center justify-center w-10 h-10 rounded-lg overflow-hidden border border-blue-500/30 bg-[#080b11] shadow-md shadow-blue-500/20">
               <Image
                 src="/logo.png"
                 alt="TheGamerX logo"
@@ -1838,26 +1849,26 @@ export default function AdminConsole({
                 width={150}
                 height={22}
                 priority
-                className="h-6 w-auto object-contain"
+                className="h-6 w-auto object-contain drop-shadow-[0_0_8px_rgba(1,71,252,0.35)]"
               />
             </div>
           </div>
 
-          <div className="bg-[#111114] border border-white/10 rounded-xl p-6 shadow-2xl">
+          <div className="bg-[#0e131f] border border-white/10 rounded-xl p-6 shadow-2xl">
             <div className="mb-5">
               <h1 className="text-sm font-semibold text-white">Content Studio Sign In</h1>
-              <p className="text-xs text-zinc-400 mt-0.5">Enter your editorial credentials to manage content.</p>
+              <p className="text-xs text-slate-400 mt-0.5">Enter your editorial credentials to manage content.</p>
             </div>
 
             {loginError && (
-              <div className="mb-4 p-3 rounded-lg bg-zinc-900 border border-red-900/50 text-red-300 text-xs">
+              <div className="mb-4 p-3 rounded-lg bg-slate-900 border border-red-900/50 text-red-300 text-xs">
                 {loginError}
               </div>
             )}
 
             <form onSubmit={handleLogin} className="space-y-4">
               <div>
-                <label className="block text-xs font-medium text-zinc-300 mb-1.5">
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
                   Username
                 </label>
                 <input
@@ -1866,12 +1877,12 @@ export default function AdminConsole({
                   value={loginUsername}
                   onChange={(e) => setLoginUsername(e.target.value)}
                   placeholder="admin"
-                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs placeholder-zinc-500 focus:outline-none focus:border-zinc-500 focus:ring-1 focus:ring-zinc-500/30 transition"
+                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 text-white text-xs placeholder-slate-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/40 transition"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-zinc-300 mb-1.5">
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
                   Password
                 </label>
                 <input
@@ -1880,14 +1891,14 @@ export default function AdminConsole({
                   value={loginPassword}
                   onChange={(e) => setLoginPassword(e.target.value)}
                   placeholder="••••••••"
-                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs placeholder-zinc-500 focus:outline-none focus:border-zinc-500 focus:ring-1 focus:ring-zinc-500/30 transition"
+                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 text-white text-xs placeholder-slate-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/40 transition"
                 />
               </div>
 
               <button
                 type="submit"
                 disabled={isLoggingIn}
-                className="w-full mt-2 py-2.5 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 font-medium font-semibold text-xs tracking-wide transition disabled:opacity-50 cursor-pointer "
+                className="w-full mt-2 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-950/40 font-medium font-semibold text-xs tracking-wide transition disabled:opacity-50 cursor-pointer "
               >
                 {isLoggingIn ? "Signing in..." : "Sign in"}
               </button>
@@ -1895,7 +1906,7 @@ export default function AdminConsole({
           </div>
 
           <div className="mt-6 text-center">
-            <Link href="/" className="text-xs text-zinc-400 hover:text-white transition">
+            <Link href="/" className="text-xs text-slate-400 hover:text-white transition">
               &larr; Back to website
             </Link>
           </div>
@@ -1972,17 +1983,17 @@ export default function AdminConsole({
     label: string
   ) {
     return (
-      <div className="bg-[#18181B] border-t border-[#29292D] rounded-b-xl px-5 py-3 flex flex-col sm:flex-row items-center justify-between gap-3">
-        <p className="text-xs text-gray-400 tabular-nums">
+      <div className="bg-[#111827] border-t border-[#1e293b] rounded-b-xl px-5 py-3 flex flex-col sm:flex-row items-center justify-between gap-3">
+        <p className="text-xs text-slate-400 tabular-nums">
           Showing{" "}
-          <span className="text-gray-200 font-semibold">
+          <span className="text-slate-200 font-semibold">
             {totalItems === 0 ? 0 : (currentPage - 1) * perPage + 1}
           </span>
           &ndash;
-          <span className="text-gray-200 font-semibold">
+          <span className="text-slate-200 font-semibold">
             {Math.min(currentPage * perPage, totalItems)}
           </span>{" "}
-          of <span className="text-gray-200 font-semibold">{totalItems}</span> {label}
+          of <span className="text-slate-200 font-semibold">{totalItems}</span> {label}
         </p>
 
         <div className="flex items-center gap-1.5">
@@ -1990,7 +2001,7 @@ export default function AdminConsole({
             type="button"
             disabled={currentPage <= 1}
             onClick={() => onPageChange(Math.max(1, currentPage - 1))}
-            className="px-2.5 py-1 rounded-lg bg-[#121214] text-gray-400 border border-[#29292D] hover:bg-[#27272A] hover:text-white disabled:opacity-40 disabled:pointer-events-none text-xs transition cursor-pointer"
+            className="px-2.5 py-1 rounded-lg bg-[#0e131f] text-slate-400 border border-[#1e293b] hover:bg-[#161e30] hover:text-white disabled:opacity-40 disabled:pointer-events-none text-xs transition cursor-pointer"
           >
             Prev
           </button>
@@ -2002,8 +2013,8 @@ export default function AdminConsole({
               onClick={() => onPageChange(pageNum)}
               className={`w-7 h-7 rounded-lg text-xs tabular-nums transition cursor-pointer flex items-center justify-center ${
                 pageNum === currentPage
-                  ? "bg-[#F4F4F5] text-[#18181B] font-bold"
-                  : "bg-[#121214] text-gray-400 border border-[#29292D] hover:bg-[#27272A] hover:text-white"
+                  ? "bg-blue-600 text-white shadow-sm shadow-blue-950/40 font-bold"
+                  : "bg-[#0e131f] text-slate-400 border border-[#1e293b] hover:bg-[#161e30] hover:text-white"
               }`}
             >
               {pageNum}
@@ -2014,7 +2025,7 @@ export default function AdminConsole({
             type="button"
             disabled={currentPage >= totalPages}
             onClick={() => onPageChange(Math.min(totalPages, currentPage + 1))}
-            className="px-2.5 py-1 rounded-lg bg-[#121214] text-gray-400 border border-[#29292D] hover:bg-[#27272A] hover:text-white disabled:opacity-40 disabled:pointer-events-none text-xs transition cursor-pointer"
+            className="px-2.5 py-1 rounded-lg bg-[#0e131f] text-slate-400 border border-[#1e293b] hover:bg-[#161e30] hover:text-white disabled:opacity-40 disabled:pointer-events-none text-xs transition cursor-pointer"
           >
             Next
           </button>
@@ -2045,7 +2056,7 @@ export default function AdminConsole({
     ? /<[a-z][\s\S]*>/i.test(modalStory.content)
       ? modalStory.content
       : (marked.parse(modalStory.content, { gfm: true, breaks: true }) as string)
-    : "<p class='text-zinc-500 text-sm'>No content written yet.</p>";
+    : "<p class='text-slate-500 text-sm'>No content written yet.</p>";
 
   // Games references & filtered list
   const featuredGamesCount = games.filter((g) => g.isFeatured).length;
@@ -2091,7 +2102,7 @@ export default function AdminConsole({
     ? /<[a-z][\s\S]*>/i.test(modalGame.content)
       ? modalGame.content
       : (marked.parse(modalGame.content, { gfm: true, breaks: true }) as string)
-    : "<p class='text-zinc-500 text-sm'>No content written yet.</p>";
+    : "<p class='text-slate-500 text-sm'>No content written yet.</p>";
 
   // Industry Analysis references & filtered list
   const activeArticlesCount = articles.filter((a) => a.isActive !== false).length;
@@ -2146,7 +2157,7 @@ export default function AdminConsole({
     ? /<[a-z][\s\S]*>/i.test(modalArticle.content)
       ? modalArticle.content
       : (marked.parse(modalArticle.content, { gfm: true, breaks: true }) as string)
-    : "<p class='text-zinc-500 text-sm'>No content written yet.</p>";
+    : "<p class='text-slate-500 text-sm'>No content written yet.</p>";
 
   // Hardware references & filtered list
   const featuredHardwareCount = hardware.filter((h) => h.isFeatured).length;
@@ -2195,7 +2206,7 @@ export default function AdminConsole({
     ? /<[a-z][\s\S]*>/i.test(modalHardware.content)
       ? modalHardware.content
       : (marked.parse(modalHardware.content, { gfm: true, breaks: true }) as string)
-    : "<p class='text-zinc-500 text-sm'>No content written yet.</p>";
+    : "<p class='text-slate-500 text-sm'>No content written yet.</p>";
 
   // Pitches references & filtered list
   const pendingPitchesCount = pitches.filter((p) => p.status === "pending").length;
@@ -2244,7 +2255,7 @@ export default function AdminConsole({
   }
 
   return (
-    <div className="min-h-screen flex bg-[#0B0B0D] text-zinc-200 relative selection:bg-zinc-700 selection:text-white">
+    <div className="min-h-screen flex bg-[#080b11] text-slate-200 relative selection:bg-blue-600 selection:text-white">
       {/* Mobile Drawer Overlay */}
       {isMobileSidebarOpen && (
         <div
@@ -2256,7 +2267,7 @@ export default function AdminConsole({
       {/* ADJUSTABLE & COLLAPSIBLE SIDEBAR */}
       <aside
         style={{ width: isSidebarCollapsed ? 76 : sidebarWidth }}
-        className={`fixed inset-y-0 left-0 z-50 lg:static flex flex-col bg-[#0c0c0e] border-r border-white/10 flex-shrink-0 relative ${
+        className={`fixed inset-y-0 left-0 z-50 lg:static flex flex-col bg-[#0a0e17] border-r border-white/10 flex-shrink-0 relative ${
           isResizing ? "transition-none select-none" : "transition-[width] duration-200"
         } ${
           isMobileSidebarOpen ? "translate-x-0 !w-72" : "-translate-x-full lg:translate-x-0"
@@ -2271,7 +2282,7 @@ export default function AdminConsole({
             }`}
             title="TheGamerX Studio"
           >
-            <div className="relative flex items-center justify-center w-9 h-9 rounded-lg overflow-hidden border border-zinc-800 bg-[#09090b] flex-shrink-0">
+            <div className="relative flex items-center justify-center w-9 h-9 rounded-lg overflow-hidden border border-blue-500/30 bg-[#080b11] shadow-md shadow-blue-500/20 flex-shrink-0">
               <Image
                 src="/logo.png"
                 alt="TheGamerX logo"
@@ -2289,9 +2300,9 @@ export default function AdminConsole({
                   width={130}
                   height={20}
                   priority
-                  className="h-4.5 w-auto object-contain"
+                  className="h-4.5 w-auto object-contain drop-shadow-[0_0_8px_rgba(1,71,252,0.35)]"
                 />
-                <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase tracking-wider bg-zinc-800 text-zinc-300 border border-white/10">
+                <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase tracking-wider bg-blue-500/10 text-blue-400 border border-blue-500/30">
                   Studio
                 </span>
               </div>
@@ -2303,7 +2314,7 @@ export default function AdminConsole({
             <button
               onClick={() => setIsSidebarCollapsed(true)}
               title="Collapse sidebar"
-              className="hidden lg:flex w-7 h-7 rounded-md items-center justify-center text-zinc-400 hover:text-white hover:bg-white/5 transition cursor-pointer"
+              className="hidden lg:flex w-7 h-7 rounded-md items-center justify-center text-slate-400 hover:text-white hover:bg-white/5 transition cursor-pointer"
             >
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 19l-7-7 7-7m8 14l-7-7 7-7" />
@@ -2318,7 +2329,7 @@ export default function AdminConsole({
             <button
               onClick={() => setIsSidebarCollapsed(false)}
               title="Expand sidebar"
-              className="w-8 h-8 rounded-md flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/5 transition cursor-pointer"
+              className="w-8 h-8 rounded-md flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/5 transition cursor-pointer"
             >
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 5l7 7-7 7M5 5l7 7-7 7" />
@@ -2331,7 +2342,7 @@ export default function AdminConsole({
         <div className="flex-1 overflow-y-auto px-3 py-4 space-y-6 scrollbar-thin">
           <div>
             {!isSidebarCollapsed && (
-              <span className="px-2 text-[10px] font-bold text-zinc-500 uppercase tracking-widest block mb-2">
+              <span className="px-2 text-[10px] font-bold text-slate-500 uppercase tracking-widest block mb-2">
                 Content Management
               </span>
             )}
@@ -2343,8 +2354,8 @@ export default function AdminConsole({
                   title={isSidebarCollapsed ? `Stories & Articles (${stories.length})` : undefined}
                   className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-xs font-semibold tracking-wide transition cursor-pointer text-left ${
                     activeSection === "stories" && activeSubView === "items"
-                      ? "bg-zinc-800/90 text-white border border-zinc-700/80"
-                      : "text-zinc-400 hover:text-white hover:bg-white/5 border border-transparent"
+                      ? "bg-blue-600/15 text-blue-400 border border-blue-500/40 shadow-sm"
+                      : "text-slate-400 hover:text-white hover:bg-white/5 border border-transparent"
                   } ${isSidebarCollapsed ? "justify-center px-0" : ""}`}
                 >
                   <svg className="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -2353,20 +2364,20 @@ export default function AdminConsole({
                   {!isSidebarCollapsed && (
                     <div className="flex-1 flex items-center justify-between min-w-0">
                       <span className="truncate">Stories & Articles</span>
-                      <span className="ml-2 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[#1c1c20] text-zinc-300 border border-zinc-700/60">
+                      <span className="ml-2 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[#141b2a] text-blue-300 border border-blue-500/20">
                         {stories.length}
                       </span>
                     </div>
                   )}
                 </button>
                 {!isSidebarCollapsed && (
-                  <div className="ml-4 pl-3 border-l border-zinc-800 mt-1">
+                  <div className="ml-4 pl-3 border-l border-slate-800 mt-1">
                     <button
                       onClick={() => navigateToSection("stories", "categories")}
                       className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[11px] font-medium transition cursor-pointer text-left ${
                         activeSection === "stories" && activeSubView === "categories"
-                          ? "bg-zinc-800 text-white border border-zinc-700/80"
-                          : "text-zinc-400 hover:text-white hover:bg-white/5 border border-transparent"
+                          ? "bg-blue-600/15 text-blue-400 border border-blue-500/40 shadow-sm"
+                          : "text-slate-400 hover:text-white hover:bg-white/5 border border-transparent"
                       }`}
                     >
                       <span className="flex items-center gap-2 truncate">
@@ -2375,7 +2386,7 @@ export default function AdminConsole({
                         </svg>
                         <span>Category</span>
                       </span>
-                      <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-[#18181B] text-zinc-400">
+                      <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-[#111827] text-slate-400">
                         {getSectionCategories("stories").length}
                       </span>
                     </button>
@@ -2390,8 +2401,8 @@ export default function AdminConsole({
                   title={isSidebarCollapsed ? `Trending Games (${games.length})` : undefined}
                   className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-xs font-semibold tracking-wide transition cursor-pointer text-left ${
                     activeSection === "games" && activeSubView === "items"
-                      ? "bg-zinc-800/90 text-white border border-zinc-700/80"
-                      : "text-zinc-400 hover:text-white hover:bg-white/5 border border-transparent"
+                      ? "bg-blue-600/15 text-blue-400 border border-blue-500/40 shadow-sm"
+                      : "text-slate-400 hover:text-white hover:bg-white/5 border border-transparent"
                   } ${isSidebarCollapsed ? "justify-center px-0" : ""}`}
                 >
                   <svg className="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -2401,20 +2412,20 @@ export default function AdminConsole({
                   {!isSidebarCollapsed && (
                     <div className="flex-1 flex items-center justify-between min-w-0">
                       <span className="truncate">Trending Games</span>
-                      <span className="ml-2 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[#1c1c20] text-zinc-300 border border-zinc-700/60">
+                      <span className="ml-2 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[#141b2a] text-blue-300 border border-blue-500/20">
                         {games.length}
                       </span>
                     </div>
                   )}
                 </button>
                 {!isSidebarCollapsed && (
-                  <div className="ml-4 pl-3 border-l border-zinc-800 mt-1">
+                  <div className="ml-4 pl-3 border-l border-slate-800 mt-1">
                     <button
                       onClick={() => navigateToSection("games", "categories")}
                       className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[11px] font-medium transition cursor-pointer text-left ${
                         activeSection === "games" && activeSubView === "categories"
-                          ? "bg-zinc-800 text-white border border-zinc-700/80"
-                          : "text-zinc-400 hover:text-white hover:bg-white/5 border border-transparent"
+                          ? "bg-blue-600/15 text-blue-400 border border-blue-500/40 shadow-sm"
+                          : "text-slate-400 hover:text-white hover:bg-white/5 border border-transparent"
                       }`}
                     >
                       <span className="flex items-center gap-2 truncate">
@@ -2423,7 +2434,7 @@ export default function AdminConsole({
                         </svg>
                         <span>Category</span>
                       </span>
-                      <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-[#18181B] text-zinc-400">
+                      <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-[#111827] text-slate-400">
                         {getSectionCategories("games").length}
                       </span>
                     </button>
@@ -2438,8 +2449,8 @@ export default function AdminConsole({
                   title={isSidebarCollapsed ? `Deep Industry Analysis (${articles.length})` : undefined}
                   className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-xs font-semibold tracking-wide transition cursor-pointer text-left ${
                     activeSection === "analysis" && activeSubView === "items"
-                      ? "bg-zinc-800/90 text-white border border-zinc-700/80"
-                      : "text-zinc-400 hover:text-white hover:bg-white/5 border border-transparent"
+                      ? "bg-blue-600/15 text-blue-400 border border-blue-500/40 shadow-sm"
+                      : "text-slate-400 hover:text-white hover:bg-white/5 border border-transparent"
                   } ${isSidebarCollapsed ? "justify-center px-0" : ""}`}
                 >
                   <svg className="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -2448,20 +2459,20 @@ export default function AdminConsole({
                   {!isSidebarCollapsed && (
                     <div className="flex-1 flex items-center justify-between min-w-0">
                       <span className="truncate">Deep Industry Analysis</span>
-                      <span className="ml-2 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[#1c1c20] text-zinc-300 border border-zinc-700/60">
+                      <span className="ml-2 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[#141b2a] text-blue-300 border border-blue-500/20">
                         {articles.length}
                       </span>
                     </div>
                   )}
                 </button>
                 {!isSidebarCollapsed && (
-                  <div className="ml-4 pl-3 border-l border-zinc-800 mt-1">
+                  <div className="ml-4 pl-3 border-l border-slate-800 mt-1">
                     <button
                       onClick={() => navigateToSection("analysis", "categories")}
                       className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[11px] font-medium transition cursor-pointer text-left ${
                         activeSection === "analysis" && activeSubView === "categories"
-                          ? "bg-zinc-800 text-white border border-zinc-700/80"
-                          : "text-zinc-400 hover:text-white hover:bg-white/5 border border-transparent"
+                          ? "bg-blue-600/15 text-blue-400 border border-blue-500/40 shadow-sm"
+                          : "text-slate-400 hover:text-white hover:bg-white/5 border border-transparent"
                       }`}
                     >
                       <span className="flex items-center gap-2 truncate">
@@ -2470,7 +2481,7 @@ export default function AdminConsole({
                         </svg>
                         <span>Category</span>
                       </span>
-                      <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-[#18181B] text-zinc-400">
+                      <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-[#111827] text-slate-400">
                         {getSectionCategories("analysis").length}
                       </span>
                     </button>
@@ -2485,8 +2496,8 @@ export default function AdminConsole({
                   title={isSidebarCollapsed ? `Hardware & Gear (${hardware.length})` : undefined}
                   className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-xs font-semibold tracking-wide transition cursor-pointer text-left ${
                     activeSection === "hardware" && activeSubView === "items"
-                      ? "bg-zinc-800/90 text-white border border-zinc-700/80"
-                      : "text-zinc-400 hover:text-white hover:bg-white/5 border border-transparent"
+                      ? "bg-blue-600/15 text-blue-400 border border-blue-500/40 shadow-sm"
+                      : "text-slate-400 hover:text-white hover:bg-white/5 border border-transparent"
                   } ${isSidebarCollapsed ? "justify-center px-0" : ""}`}
                 >
                   <svg className="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -2495,20 +2506,20 @@ export default function AdminConsole({
                   {!isSidebarCollapsed && (
                     <div className="flex-1 flex items-center justify-between min-w-0">
                       <span className="truncate">Hardware & Gear</span>
-                      <span className="ml-2 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[#1c1c20] text-zinc-300 border border-zinc-700/60">
+                      <span className="ml-2 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[#141b2a] text-blue-300 border border-blue-500/20">
                         {hardware.length}
                       </span>
                     </div>
                   )}
                 </button>
                 {!isSidebarCollapsed && (
-                  <div className="ml-4 pl-3 border-l border-zinc-800 mt-1">
+                  <div className="ml-4 pl-3 border-l border-slate-800 mt-1">
                     <button
                       onClick={() => navigateToSection("hardware", "categories")}
                       className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[11px] font-medium transition cursor-pointer text-left ${
                         activeSection === "hardware" && activeSubView === "categories"
-                          ? "bg-zinc-800 text-white border border-zinc-700/80"
-                          : "text-zinc-400 hover:text-white hover:bg-white/5 border border-transparent"
+                          ? "bg-blue-600/15 text-blue-400 border border-blue-500/40 shadow-sm"
+                          : "text-slate-400 hover:text-white hover:bg-white/5 border border-transparent"
                       }`}
                     >
                       <span className="flex items-center gap-2 truncate">
@@ -2517,7 +2528,7 @@ export default function AdminConsole({
                         </svg>
                         <span>Category</span>
                       </span>
-                      <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-[#18181B] text-zinc-400">
+                      <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-[#111827] text-slate-400">
                         {getSectionCategories("hardware").length}
                       </span>
                     </button>
@@ -2531,8 +2542,8 @@ export default function AdminConsole({
                 title={isSidebarCollapsed ? `Writer Pitches (${pitches.length})` : undefined}
                 className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-xs font-semibold tracking-wide transition cursor-pointer text-left ${
                   activeSection === "pitches"
-                    ? "bg-zinc-800/90 text-white border border-zinc-700/80"
-                    : "text-zinc-400 hover:text-white hover:bg-white/5 border border-transparent"
+                    ? "bg-blue-600/15 text-blue-400 border border-blue-500/40 shadow-sm"
+                    : "text-slate-400 hover:text-white hover:bg-white/5 border border-transparent"
                 } ${isSidebarCollapsed ? "justify-center px-0" : ""}`}
               >
                 <svg className="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -2543,9 +2554,9 @@ export default function AdminConsole({
                     <span className="truncate">Writer Pitches</span>
                     <div className="flex items-center gap-1.5 ml-2">
                       {pendingPitchesCount > 0 && (
-                        <span className="w-2 h-2 rounded-full bg-zinc-400" title={`${pendingPitchesCount} pending`} />
+                        <span className="w-2 h-2 rounded-full bg-blue-400" title={`${pendingPitchesCount} pending`} />
                       )}
-                      <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[#1c1c20] text-zinc-300 border border-zinc-700/60">
+                      <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[#141b2a] text-blue-300 border border-blue-500/20">
                         {pitches.length}
                       </span>
                     </div>
@@ -2559,8 +2570,8 @@ export default function AdminConsole({
                 title={isSidebarCollapsed ? `Media Library (${mediaFiles.length})` : undefined}
                 className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-xs font-semibold tracking-wide transition cursor-pointer text-left ${
                   activeSection === "media"
-                    ? "bg-zinc-800/90 text-white border border-zinc-700/80"
-                    : "text-zinc-400 hover:text-white hover:bg-white/5 border border-transparent"
+                    ? "bg-blue-600/15 text-blue-400 border border-blue-500/40 shadow-sm"
+                    : "text-slate-400 hover:text-white hover:bg-white/5 border border-transparent"
                 } ${isSidebarCollapsed ? "justify-center px-0" : ""}`}
               >
                 <svg className="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -2569,7 +2580,7 @@ export default function AdminConsole({
                 {!isSidebarCollapsed && (
                   <div className="flex-1 flex items-center justify-between min-w-0">
                     <span className="truncate">Media Library</span>
-                    <span className="ml-2 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[#1c1c20] text-zinc-300 border border-zinc-700/60">
+                    <span className="ml-2 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[#141b2a] text-blue-300 border border-blue-500/20">
                       {mediaFiles.length}
                     </span>
                   </div>
@@ -2581,7 +2592,7 @@ export default function AdminConsole({
           {/* Quick Shortcuts */}
           <div>
             {!isSidebarCollapsed && (
-              <span className="px-2 text-[10px] font-bold text-zinc-500 uppercase tracking-widest block mb-2">
+              <span className="px-2 text-[10px] font-bold text-slate-500 uppercase tracking-widest block mb-2">
                 Quick Links
               </span>
             )}
@@ -2590,11 +2601,11 @@ export default function AdminConsole({
                 href="/"
                 target="_blank"
                 title={isSidebarCollapsed ? "View live site" : undefined}
-                className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs text-zinc-400 hover:text-white hover:bg-white/5 transition ${
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs text-slate-400 hover:text-white hover:bg-white/5 transition ${
                   isSidebarCollapsed ? "justify-center px-0" : ""
                 }`}
               >
-                <svg className="w-4 h-4 flex-shrink-0 text-zinc-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <svg className="w-4 h-4 flex-shrink-0 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
                 </svg>
                 {!isSidebarCollapsed && <span className="truncate">View live site</span>}
@@ -2604,11 +2615,11 @@ export default function AdminConsole({
                 href="/write-for-us"
                 target="_blank"
                 title={isSidebarCollapsed ? "Write For Us page" : undefined}
-                className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs text-zinc-400 hover:text-white hover:bg-white/5 transition ${
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs text-slate-400 hover:text-white hover:bg-white/5 transition ${
                   isSidebarCollapsed ? "justify-center px-0" : ""
                 }`}
               >
-                <svg className="w-4 h-4 flex-shrink-0 text-zinc-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <svg className="w-4 h-4 flex-shrink-0 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
                 </svg>
                 {!isSidebarCollapsed && <span className="truncate">Write For Us page</span>}
@@ -2618,11 +2629,11 @@ export default function AdminConsole({
                 href="/forum"
                 target="_blank"
                 title={isSidebarCollapsed ? "View community forum" : undefined}
-                className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs text-zinc-400 hover:text-white hover:bg-white/5 transition ${
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs text-slate-400 hover:text-white hover:bg-white/5 transition ${
                   isSidebarCollapsed ? "justify-center px-0" : ""
                 }`}
               >
-                <svg className="w-4 h-4 flex-shrink-0 text-zinc-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <svg className="w-4 h-4 flex-shrink-0 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 8h2a2 2 0 012 2v6a2 2 0 01-2 2h-2v4l-4-4H9a1.994 1.994 0 01-1.414-.586m0 0L11 14h4a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2v4l.586-.586z" />
                 </svg>
                 {!isSidebarCollapsed && <span className="truncate">View community forum</span>}
@@ -2632,16 +2643,16 @@ export default function AdminConsole({
         </div>
 
         {/* Sidebar Footer with User Profile and Sign out */}
-        <div className="p-3 border-t border-white/10 bg-[#09090b]/80 flex-shrink-0">
+        <div className="p-3 border-t border-white/10 bg-[#080b11]/80 flex-shrink-0">
           <div className={`flex items-center gap-2.5 ${isSidebarCollapsed ? "justify-center" : "justify-between"}`}>
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-full bg-zinc-800 border border-zinc-700 text-zinc-200 flex items-center justify-center font-bold text-xs flex-shrink-0">
+              <div className="w-8 h-8 rounded-full bg-slate-800 border border-slate-700 text-slate-200 flex items-center justify-center font-bold text-xs flex-shrink-0">
                 {currentUser ? currentUser.charAt(0).toUpperCase() : "A"}
               </div>
               {!isSidebarCollapsed && (
                 <div className="min-w-0">
-                  <p className="text-xs font-semibold text-zinc-200 truncate">{currentUser || "Admin"}</p>
-                  <p className="text-[10px] text-zinc-500">Administrator</p>
+                  <p className="text-xs font-semibold text-slate-200 truncate">{currentUser || "Admin"}</p>
+                  <p className="text-[10px] text-slate-500">Administrator</p>
                 </div>
               )}
             </div>
@@ -2649,7 +2660,7 @@ export default function AdminConsole({
               <button
                 onClick={handleLogout}
                 title="Sign out"
-                className="p-1.5 rounded-md text-zinc-400 hover:text-red-400 hover:bg-zinc-800 transition cursor-pointer"
+                className="p-1.5 rounded-md text-slate-400 hover:text-red-400 hover:bg-slate-800 transition cursor-pointer"
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
@@ -2661,7 +2672,7 @@ export default function AdminConsole({
             <button
               onClick={handleLogout}
               title="Sign out"
-              className="w-full mt-2 p-1.5 rounded-md text-zinc-400 hover:text-red-400 hover:bg-zinc-800 transition flex items-center justify-center cursor-pointer"
+              className="w-full mt-2 p-1.5 rounded-md text-slate-400 hover:text-red-400 hover:bg-slate-800 transition flex items-center justify-center cursor-pointer"
             >
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
@@ -2676,9 +2687,9 @@ export default function AdminConsole({
             onMouseDown={startResizing}
             onDoubleClick={() => setSidebarWidth(260)}
             title="Drag to resize sidebar width, double-click to reset"
-            className="hidden lg:block absolute top-0 right-0 w-1.5 h-full hover:w-2 bg-transparent hover:bg-zinc-500/50 active:bg-zinc-400 cursor-col-resize transition-all z-20 group"
+            className="hidden lg:block absolute top-0 right-0 w-1.5 h-full hover:w-2 bg-transparent hover:bg-blue-500/50 active:bg-blue-500 cursor-col-resize transition-all z-20 group"
           >
-            <div className="absolute top-1/2 -translate-y-1/2 right-0 w-0.5 h-10 bg-white/20 group-hover:bg-zinc-400 rounded-full" />
+            <div className="absolute top-1/2 -translate-y-1/2 right-0 w-0.5 h-10 bg-white/20 group-hover:bg-blue-400 rounded-full" />
           </div>
         )}
       </aside>
@@ -2686,12 +2697,12 @@ export default function AdminConsole({
       {/* MAIN WORKSPACE WRAPPER */}
       <div className="flex-1 flex flex-col min-w-0 min-h-screen overflow-x-hidden">
         {/* Sleek Top Navbar */}
-        <header className="h-16 border-b border-white/10 bg-[#09090b]/90 backdrop-blur-md sticky top-0 z-30 px-4 sm:px-6 lg:px-8 flex items-center justify-between">
+        <header className="h-16 border-b border-white/10 bg-[#080b11]/90 backdrop-blur-md sticky top-0 z-30 px-4 sm:px-6 lg:px-8 flex items-center justify-between">
           <div className="flex items-center gap-3">
             {/* Mobile menu toggle */}
             <button
               onClick={() => setIsMobileSidebarOpen(true)}
-              className="lg:hidden p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-white/5 cursor-pointer"
+              className="lg:hidden p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/5 cursor-pointer"
               title="Open menu"
             >
               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -2701,9 +2712,9 @@ export default function AdminConsole({
 
             {/* Breadcrumb / Title */}
             <div className="flex items-center gap-2 text-xs">
-              <span className="text-zinc-500 font-medium">Dashboard</span>
-              <span className="text-zinc-600">/</span>
-              <span className="text-zinc-200 font-semibold tracking-wide">
+              <span className="text-slate-500 font-medium">Dashboard</span>
+              <span className="text-slate-600">/</span>
+              <span className="text-slate-200 font-semibold tracking-wide">
                 {activeSection === "stories" && "Stories & Articles"}
                 {activeSection === "games" && "Trending Games"}
                 {activeSection === "analysis" && "Deep Industry Analysis"}
@@ -2713,7 +2724,7 @@ export default function AdminConsole({
               </span>
               {activeSubView === "categories" && activeSection !== "pitches" && (
                 <>
-                  <span className="text-zinc-600">/</span>
+                  <span className="text-slate-600">/</span>
                   <span className="text-white font-semibold">Category</span>
                 </>
               )}
@@ -2725,19 +2736,19 @@ export default function AdminConsole({
             <Link
               href="/"
               target="_blank"
-              className="text-zinc-400 hover:text-white transition flex items-center gap-1.5 px-3 py-1.5 rounded-lg hover:bg-white/5 border border-white/5"
+              className="text-slate-400 hover:text-white transition flex items-center gap-1.5 px-3 py-1.5 rounded-lg hover:bg-white/5 border border-white/5"
             >
               <span>View live site</span>
-              <svg className="w-3.5 h-3.5 text-zinc-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <svg className="w-3.5 h-3.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
               </svg>
             </Link>
 
-            <span className="hidden sm:inline-block text-zinc-700">|</span>
+            <span className="hidden sm:inline-block text-slate-700">|</span>
 
             <button
               onClick={handleLogout}
-              className="hidden sm:inline-block text-zinc-400 hover:text-red-400 transition cursor-pointer"
+              className="hidden sm:inline-block text-slate-400 hover:text-red-400 transition cursor-pointer"
             >
               Sign out
             </button>
@@ -2752,14 +2763,14 @@ export default function AdminConsole({
           <div
             className={`mb-6 p-3 rounded-lg text-xs font-medium border flex items-center justify-between ${
               saveMessage.type === "success"
-                ? "bg-zinc-900 border-zinc-700 text-zinc-200"
-                : "bg-zinc-900 border-red-900/50 text-red-300"
+                ? "bg-blue-500/10 border-blue-500/30 text-blue-200"
+                : "bg-slate-900 border-red-900/50 text-red-300"
             }`}
           >
             <span>{saveMessage.text}</span>
             <button
               onClick={() => setSaveMessage(null)}
-              className="text-zinc-400 hover:text-white cursor-pointer ml-3 text-xs"
+              className="text-slate-400 hover:text-white cursor-pointer ml-3 text-xs"
             >
               &times;
             </button>
@@ -2807,14 +2818,14 @@ export default function AdminConsole({
           return (
             <div className="space-y-5">
               {/* Top Breadcrumb */}
-              <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs text-gray-400">
+              <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs text-slate-400">
                 <Link href="/admin" className="hover:text-white transition flex items-center gap-1.5">
                   <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
                   </svg>
                   <span>Admin</span>
                 </Link>
-                <span className="text-gray-600">&gt;</span>
+                <span className="text-slate-600">&gt;</span>
                 <button
                   type="button"
                   onClick={() => navigateToSection(currentCatSection, "items")}
@@ -2822,20 +2833,20 @@ export default function AdminConsole({
                 >
                   {sectionLabel}
                 </button>
-                <span className="text-gray-600">&gt;</span>
+                <span className="text-slate-600">&gt;</span>
                 <span className="text-white font-semibold">Category</span>
               </nav>
 
               {/* Card 1 — Header Card */}
-              <div className="bg-[#121214] rounded-xl border border-[#29292D] shadow-xs p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+              <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] shadow-xs p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
                 <div>
                   <div className="flex flex-wrap items-center gap-2.5">
                     <h1 className="text-xl font-bold text-white tracking-tight">{sectionLabel} &mdash; Categories</h1>
-                    <span className="bg-[#27272A] text-gray-200 border border-[#3F3F46] rounded-full px-2.5 py-0.5 text-xs font-bold tabular-nums">
+                    <span className="bg-blue-500/10 text-blue-300 border border-blue-500/25 rounded-full px-2.5 py-0.5 text-xs font-bold tabular-nums">
                       {sectionCats.length}
                     </span>
                   </div>
-                  <p className="text-xs text-gray-400 mt-1">
+                  <p className="text-xs text-slate-400 mt-1">
                     Create and manage categories for {sectionLabel}. These categories appear in the dropdown when creating or editing items.
                   </p>
                 </div>
@@ -2844,7 +2855,7 @@ export default function AdminConsole({
                   <button
                     type="button"
                     onClick={() => navigateToSection(currentCatSection, "items")}
-                    className="px-4 py-2 rounded-lg bg-[#27272A] hover:bg-[#3F3F46] text-white text-xs font-medium border border-[#3F3F46] transition cursor-pointer"
+                    className="px-4 py-2 rounded-lg bg-[#161e30] hover:bg-[#253349] text-white text-xs font-medium border border-[#253349] transition cursor-pointer"
                   >
                     Back to {sectionLabel}
                   </button>
@@ -2852,7 +2863,7 @@ export default function AdminConsole({
                   <button
                     type="button"
                     onClick={() => openAddCategoryModal(currentCatSection)}
-                    className="px-4 py-2 rounded-lg bg-[#F4F4F5] hover:bg-gray-200 text-[#18181B] text-xs font-semibold transition cursor-pointer flex items-center gap-1.5"
+                    className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-950/40 text-xs font-semibold transition cursor-pointer flex items-center gap-1.5"
                   >
                     <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
@@ -2863,7 +2874,7 @@ export default function AdminConsole({
               </div>
 
               {/* Card 2 — Section Quick-Switch Strip */}
-              <div className="bg-[#121214] rounded-xl border border-[#29292D] p-3">
+              <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] p-3">
                 <div className="flex items-center gap-2 overflow-x-auto">
                   {(
                     [
@@ -2886,14 +2897,14 @@ export default function AdminConsole({
                         }}
                         className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer flex items-center gap-2 whitespace-nowrap ${
                           isActiveTab
-                            ? "bg-[#27272A] text-white border border-[#3F3F46] font-semibold"
-                            : "bg-transparent text-gray-400 hover:bg-[#1C1C1F] border border-transparent"
+                            ? "bg-blue-600/15 text-blue-400 border border-blue-500/40 font-semibold"
+                            : "bg-transparent text-slate-400 hover:bg-[#141b2b] border border-transparent"
                         }`}
                       >
                         <span>{tab.label}</span>
                         <span
                           className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
-                            isActiveTab ? "bg-[#3F3F46] text-white" : "bg-[#18181B] text-gray-400"
+                            isActiveTab ? "bg-[#253349] text-white" : "bg-[#111827] text-slate-400"
                           }`}
                         >
                           {count}
@@ -2905,10 +2916,10 @@ export default function AdminConsole({
               </div>
 
               {/* Card 3 — Search & Export Toolbar */}
-              <div className="bg-[#121214] rounded-xl border border-[#29292D] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="relative flex-1 max-w-md">
                   <svg
-                    className="w-3.5 h-3.5 text-gray-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
                     fill="none"
                     stroke="currentColor"
                     viewBox="0 0 24 24"
@@ -2923,7 +2934,7 @@ export default function AdminConsole({
                       setCategoryPage(1);
                     }}
                     placeholder={`Search ${sectionLabel.toLowerCase()} categories...`}
-                    className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#18181B] border border-[#29292D] text-gray-100 text-xs placeholder:text-gray-500 focus:outline-none focus:border-[#52525B] transition"
+                    className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#111827] border border-[#1e293b] text-slate-100 text-xs placeholder:text-slate-500 focus:outline-none focus:border-[#3b82f6] transition"
                   />
                 </div>
 
@@ -2942,7 +2953,7 @@ export default function AdminConsole({
                       ])
                     )
                   }
-                  className="rounded-lg border border-[#3F3F46] bg-[#27272A] text-white hover:bg-[#3F3F46] px-3.5 py-2 text-xs font-medium transition cursor-pointer flex items-center justify-center gap-2 flex-shrink-0"
+                  className="rounded-lg border border-[#253349] bg-[#161e30] text-white hover:bg-[#253349] px-3.5 py-2 text-xs font-medium transition cursor-pointer flex items-center justify-center gap-2 flex-shrink-0"
                 >
                   <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
@@ -2953,13 +2964,13 @@ export default function AdminConsole({
 
               {/* Card 4 — Data Table Card */}
               {isLoadingCategories ? (
-                <div className="bg-[#121214] rounded-xl border border-[#29292D] py-24 text-center text-xs text-gray-400">
+                <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] py-24 text-center text-xs text-slate-400">
                   Loading categories...
                 </div>
               ) : filteredCats.length === 0 ? (
-                <div className="bg-[#121214] rounded-xl border border-[#29292D] p-12 text-center">
-                  <p className="text-sm text-gray-200 font-semibold">No categories found</p>
-                  <p className="text-xs text-gray-400 mt-1">
+                <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] p-12 text-center">
+                  <p className="text-sm text-slate-200 font-semibold">No categories found</p>
+                  <p className="text-xs text-slate-400 mt-1">
                     {categorySearchQuery
                       ? `No category matches "${categorySearchQuery}".`
                       : `Create your first category for ${sectionLabel}.`}
@@ -2967,14 +2978,14 @@ export default function AdminConsole({
                   <button
                     type="button"
                     onClick={() => openAddCategoryModal(currentCatSection)}
-                    className="mt-4 px-3.5 py-1.5 rounded-lg bg-[#F4F4F5] text-[#18181B] text-xs font-semibold hover:bg-gray-200 cursor-pointer"
+                    className="mt-4 px-3.5 py-1.5 rounded-lg bg-blue-600 text-white shadow-sm shadow-blue-950/40 text-xs font-semibold hover:bg-slate-200 cursor-pointer"
                   >
                     + Add category
                   </button>
                 </div>
               ) : (
-                <div className="bg-[#121214] rounded-xl border border-[#29292D]">
-                  <div className="hidden md:grid md:grid-cols-12 gap-4 px-5 py-3 bg-[#18181B] border-b border-[#29292D] rounded-t-xl text-[11px] font-bold text-gray-400 tracking-wider uppercase">
+                <div className="bg-[#0e131f] rounded-xl border border-[#1e293b]">
+                  <div className="hidden md:grid md:grid-cols-12 gap-4 px-5 py-3 bg-[#111827] border-b border-[#1e293b] rounded-t-xl text-[11px] font-bold text-slate-400 tracking-wider uppercase">
                     <div className="col-span-4">Category</div>
                     <div className="col-span-3">Slug</div>
                     <div className="col-span-2">Items Using</div>
@@ -2982,7 +2993,7 @@ export default function AdminConsole({
                     <div className="col-span-1 text-right">Actions</div>
                   </div>
 
-                  <div className="divide-y divide-[#242427]">
+                  <div className="divide-y divide-[#1e293b]">
                     {paginatedCats.map((cat, pageIdx) => {
                       const isMenuOpen = openMenuKey === `cat-${cat.id}`;
                       const openUpward = paginatedCats.length > 2 && pageIdx >= paginatedCats.length - 2;
@@ -2991,31 +3002,31 @@ export default function AdminConsole({
                       return (
                         <div
                           key={cat.id}
-                          className="px-5 py-4 grid grid-cols-1 md:grid-cols-12 items-center gap-4 hover:bg-[#1C1C1F] transition-colors"
+                          className="px-5 py-4 grid grid-cols-1 md:grid-cols-12 items-center gap-4 hover:bg-[#141b2b] transition-colors"
                         >
                           <div className="md:col-span-4 min-w-0">
                             <h3
                               onClick={() => openEditCategoryModal(cat)}
-                              className="text-sm font-bold text-gray-100 hover:text-white cursor-pointer truncate"
+                              className="text-sm font-bold text-slate-100 hover:text-white cursor-pointer truncate"
                             >
                               {cat.name}
                             </h3>
                             {cat.description && (
-                              <p className="text-xs text-gray-400 truncate mt-0.5">{cat.description}</p>
+                              <p className="text-xs text-slate-400 truncate mt-0.5">{cat.description}</p>
                             )}
                           </div>
 
-                          <div className="md:col-span-3 font-mono text-xs text-gray-400 truncate">
+                          <div className="md:col-span-3 font-mono text-xs text-slate-400 truncate">
                             {cat.slug}
                           </div>
 
                           <div className="md:col-span-2">
-                            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#27272A] text-gray-300 border border-[#3F3F46] tabular-nums">
+                            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#161e30] text-slate-300 border border-[#253349] tabular-nums">
                               {usageCount} {usageCount === 1 ? "item" : "items"}
                             </span>
                           </div>
 
-                          <div className="md:col-span-2 text-xs text-gray-400 tabular-nums">
+                          <div className="md:col-span-2 text-xs text-slate-400 tabular-nums">
                             {new Date(cat.createdAt).toLocaleDateString("en-US", {
                               month: "short",
                               day: "numeric",
@@ -3032,7 +3043,7 @@ export default function AdminConsole({
                               }}
                               aria-label="Category actions"
                               title="Actions"
-                              className="w-8 h-8 rounded-lg bg-[#18181B] text-gray-300 hover:bg-[#27272A] hover:text-white border border-[#29292D] flex items-center justify-center transition cursor-pointer"
+                              className="w-8 h-8 rounded-lg bg-[#111827] text-slate-300 hover:bg-[#161e30] hover:text-white border border-[#1e293b] flex items-center justify-center transition cursor-pointer"
                             >
                               <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
                                 <circle cx="12" cy="5" r="1.75" />
@@ -3046,7 +3057,7 @@ export default function AdminConsole({
                                 onClick={(e) => e.stopPropagation()}
                                 className={`absolute right-0 ${
                                   openUpward ? "bottom-10" : "top-10"
-                                } z-40 w-44 rounded-xl bg-[#18181B] border border-[#3F3F46] py-1.5 shadow-xl`}
+                                } z-40 w-44 rounded-xl bg-[#111827] border border-[#253349] py-1.5 shadow-xl`}
                               >
                                 <button
                                   type="button"
@@ -3054,15 +3065,15 @@ export default function AdminConsole({
                                     setOpenMenuKey(null);
                                     openEditCategoryModal(cat);
                                   }}
-                                  className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
+                                  className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
                                 >
-                                  <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                  <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
                                   </svg>
                                   <span>Edit category</span>
                                 </button>
 
-                                <div className="my-1 border-t border-[#29292D]" />
+                                <div className="my-1 border-t border-[#1e293b]" />
 
                                 <button
                                   type="button"
@@ -3070,9 +3081,9 @@ export default function AdminConsole({
                                     setOpenMenuKey(null);
                                     handleDeleteCategory(cat);
                                   }}
-                                  className="w-full px-3.5 py-2 text-left text-xs text-gray-300 hover:bg-[#27272A] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
+                                  className="w-full px-3.5 py-2 text-left text-xs text-slate-300 hover:bg-[#161e30] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
                                 >
-                                  <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                  <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                                   </svg>
                                   <span>Delete category</span>
@@ -3102,9 +3113,9 @@ export default function AdminConsole({
                 >
                   <form
                     onSubmit={handleSaveCategoryModal}
-                    className="w-full max-w-md bg-[#121214] border border-[#29292D] rounded-xl overflow-hidden shadow-2xl"
+                    className="w-full max-w-md bg-[#0e131f] border border-[#1e293b] rounded-xl overflow-hidden shadow-2xl"
                   >
-                    <div className="px-6 py-4 bg-[#18181B] border-b border-[#29292D] flex items-center justify-between">
+                    <div className="px-6 py-4 bg-[#111827] border-b border-[#1e293b] flex items-center justify-between">
                       <h2 className="text-sm font-bold text-white">
                         {editingCategoryId ? "Edit Category" : `New ${sectionLabel} Category`}
                       </h2>
@@ -3114,7 +3125,7 @@ export default function AdminConsole({
                           setIsCategoryModalOpen(false);
                           setModalCategory(null);
                         }}
-                        className="w-7 h-7 rounded-lg bg-[#121214] text-gray-400 hover:text-white border border-[#29292D] flex items-center justify-center cursor-pointer"
+                        className="w-7 h-7 rounded-lg bg-[#0e131f] text-slate-400 hover:text-white border border-[#1e293b] flex items-center justify-center cursor-pointer"
                       >
                         &times;
                       </button>
@@ -3122,8 +3133,8 @@ export default function AdminConsole({
 
                     <div className="p-6 space-y-4">
                       <div>
-                        <label className="block text-xs font-medium text-gray-300 mb-1.5">
-                          Category Name <span className="text-gray-500">*</span>
+                        <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                          Category Name <span className="text-slate-500">*</span>
                         </label>
                         <input
                           type="text"
@@ -3142,12 +3153,12 @@ export default function AdminConsole({
                             );
                           }}
                           placeholder="e.g. Breaking News"
-                          className="w-full px-3.5 py-2 rounded-lg bg-[#18181B] border border-[#29292D] text-gray-100 text-xs placeholder:text-gray-500 focus:outline-none focus:border-[#52525B]"
+                          className="w-full px-3.5 py-2 rounded-lg bg-[#111827] border border-[#1e293b] text-slate-100 text-xs placeholder:text-slate-500 focus:outline-none focus:border-[#3b82f6]"
                         />
                       </div>
 
                       <div>
-                        <label className="block text-xs font-medium text-gray-300 mb-1.5">Slug</label>
+                        <label className="block text-xs font-medium text-slate-300 mb-1.5">Slug</label>
                         <input
                           type="text"
                           value={modalCategory.slug}
@@ -3155,12 +3166,12 @@ export default function AdminConsole({
                             setModalCategory((prev) => (prev ? { ...prev, slug: e.target.value } : prev))
                           }
                           placeholder="breaking-news"
-                          className="w-full px-3.5 py-2 rounded-lg bg-[#18181B] border border-[#29292D] text-gray-100 font-mono text-xs placeholder:text-gray-500 focus:outline-none focus:border-[#52525B]"
+                          className="w-full px-3.5 py-2 rounded-lg bg-[#111827] border border-[#1e293b] text-slate-100 font-mono text-xs placeholder:text-slate-500 focus:outline-none focus:border-[#3b82f6]"
                         />
                       </div>
 
                       <div>
-                        <label className="block text-xs font-medium text-gray-300 mb-1.5">
+                        <label className="block text-xs font-medium text-slate-300 mb-1.5">
                           Description (Optional)
                         </label>
                         <textarea
@@ -3170,26 +3181,26 @@ export default function AdminConsole({
                             setModalCategory((prev) => (prev ? { ...prev, description: e.target.value } : prev))
                           }
                           placeholder="Short note about this category..."
-                          className="w-full px-3.5 py-2 rounded-lg bg-[#18181B] border border-[#29292D] text-gray-100 text-xs placeholder:text-gray-500 focus:outline-none focus:border-[#52525B]"
+                          className="w-full px-3.5 py-2 rounded-lg bg-[#111827] border border-[#1e293b] text-slate-100 text-xs placeholder:text-slate-500 focus:outline-none focus:border-[#3b82f6]"
                         />
                       </div>
                     </div>
 
-                    <div className="px-6 py-3.5 bg-[#18181B] border-t border-[#29292D] flex items-center justify-end gap-2">
+                    <div className="px-6 py-3.5 bg-[#111827] border-t border-[#1e293b] flex items-center justify-end gap-2">
                       <button
                         type="button"
                         onClick={() => {
                           setIsCategoryModalOpen(false);
                           setModalCategory(null);
                         }}
-                        className="px-3.5 py-1.5 rounded-lg bg-[#27272A] hover:bg-[#3F3F46] text-white text-xs font-medium border border-[#3F3F46] cursor-pointer"
+                        className="px-3.5 py-1.5 rounded-lg bg-[#161e30] hover:bg-[#253349] text-white text-xs font-medium border border-[#253349] cursor-pointer"
                       >
                         Cancel
                       </button>
                       <button
                         type="submit"
                         disabled={isSavingCategories}
-                        className="px-4 py-1.5 rounded-lg bg-[#F4F4F5] hover:bg-gray-200 text-[#18181B] text-xs font-semibold cursor-pointer disabled:opacity-50"
+                        className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-950/40 text-xs font-semibold cursor-pointer disabled:opacity-50"
                       >
                         {isSavingCategories ? "Saving..." : editingCategoryId ? "Save changes" : "Create category"}
                       </button>
@@ -3207,29 +3218,29 @@ export default function AdminConsole({
         {activeSubView === "items" && activeSection === "stories" && (
           <div className="space-y-5">
             {/* Top Breadcrumb */}
-            <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs text-gray-400">
+            <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs text-slate-400">
               <Link href="/admin" className="hover:text-white transition flex items-center gap-1.5">
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
                 </svg>
                 <span>Admin</span>
               </Link>
-              <span className="text-gray-600">&gt;</span>
+              <span className="text-slate-600">&gt;</span>
               <span>Content</span>
-              <span className="text-gray-600">&gt;</span>
+              <span className="text-slate-600">&gt;</span>
               <span className="text-white font-semibold">Stories &amp; Articles</span>
             </nav>
 
             {/* Card 1 — Header Card */}
-            <div className="bg-[#121214] rounded-xl border border-[#29292D] shadow-xs p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] shadow-xs p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
               <div>
                 <div className="flex flex-wrap items-center gap-2.5">
                   <h1 className="text-xl font-bold text-white tracking-tight">Stories &amp; Articles</h1>
-                  <span className="bg-[#27272A] text-gray-200 border border-[#3F3F46] rounded-full px-2.5 py-0.5 text-xs font-bold tabular-nums">
+                  <span className="bg-blue-500/10 text-blue-300 border border-blue-500/25 rounded-full px-2.5 py-0.5 text-xs font-bold tabular-nums">
                     {stories.length}
                   </span>
                 </div>
-                <p className="text-xs text-gray-400 mt-1">
+                <p className="text-xs text-slate-400 mt-1">
                   Manage editorial stories, Hero Carousel placements, and full Markdown articles.
                 </p>
               </div>
@@ -3239,7 +3250,7 @@ export default function AdminConsole({
                   type="button"
                   onClick={handleSaveStories}
                   disabled={isSavingStories}
-                  className="px-4 py-2 rounded-lg bg-[#27272A] hover:bg-[#3F3F46] text-white text-xs font-medium border border-[#3F3F46] transition cursor-pointer flex items-center gap-1.5 disabled:opacity-40 disabled:pointer-events-none"
+                  className="px-4 py-2 rounded-lg bg-[#161e30] hover:bg-[#253349] text-white text-xs font-medium border border-[#253349] transition cursor-pointer flex items-center gap-1.5 disabled:opacity-40 disabled:pointer-events-none"
                 >
                   {isSavingStories ? (
                     <>
@@ -3254,7 +3265,7 @@ export default function AdminConsole({
                 <button
                   type="button"
                   onClick={openAddStoryModal}
-                  className="px-4 py-2 rounded-lg bg-[#F4F4F5] hover:bg-gray-200 text-[#18181B] text-xs font-semibold transition cursor-pointer flex items-center gap-1.5"
+                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-950/40 text-xs font-semibold transition cursor-pointer flex items-center gap-1.5"
                 >
                   <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
@@ -3265,7 +3276,7 @@ export default function AdminConsole({
             </div>
 
             {/* Card 2 — Status / Category Filter Strip */}
-            <div className="bg-[#121214] rounded-xl border border-[#29292D] p-3">
+            <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] p-3">
               <div className="flex items-center gap-2 overflow-x-auto">
                 {[
                   { key: "all" as const, label: "All", count: stories.length },
@@ -3285,16 +3296,16 @@ export default function AdminConsole({
                       }}
                       className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer flex items-center gap-2 whitespace-nowrap ${
                         isActiveTab
-                          ? "bg-[#27272A] text-white border border-[#3F3F46] font-semibold"
-                          : "bg-transparent text-gray-400 hover:bg-[#1C1C1F] border border-transparent"
+                          ? "bg-blue-600/15 text-blue-400 border border-blue-500/40 font-semibold"
+                          : "bg-transparent text-slate-400 hover:bg-[#141b2b] border border-transparent"
                       }`}
                     >
                       <span>{tab.label}</span>
                       <span
                         className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
                           isActiveTab
-                            ? "bg-[#3F3F46] text-white"
-                            : "bg-[#18181B] text-gray-400"
+                            ? "bg-[#253349] text-white"
+                            : "bg-[#111827] text-slate-400"
                         }`}
                       >
                         {tab.count}
@@ -3306,7 +3317,7 @@ export default function AdminConsole({
             </div>
 
             {/* Card 3 — Search & Export Toolbar */}
-            <div className="bg-[#121214] rounded-xl border border-[#29292D] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1 max-w-xl">
                 <select
                   value={storySearchColumn}
@@ -3315,7 +3326,7 @@ export default function AdminConsole({
                     setStoryPage(1);
                   }}
                   aria-label="Select search column"
-                  className="bg-[#18181B] border border-[#29292D] rounded-lg px-3 py-2 text-xs text-gray-200 focus:outline-none focus:border-[#52525B] transition cursor-pointer"
+                  className="bg-[#111827] border border-[#1e293b] rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-[#3b82f6] transition cursor-pointer"
                 >
                   <option value="all">Select Search Column...</option>
                   <option value="title">Title</option>
@@ -3325,7 +3336,7 @@ export default function AdminConsole({
 
                 <div className="relative flex-1">
                   <svg
-                    className="w-3.5 h-3.5 text-gray-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
                     fill="none"
                     stroke="currentColor"
                     viewBox="0 0 24 24"
@@ -3344,7 +3355,7 @@ export default function AdminConsole({
                         ? "Search stories by title, category, or slug..."
                         : `Search by ${storySearchColumn}...`
                     }
-                    className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#18181B] border border-[#29292D] text-gray-100 text-xs placeholder:text-gray-500 focus:outline-none focus:border-[#52525B] transition"
+                    className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#111827] border border-[#1e293b] text-slate-100 text-xs placeholder:text-slate-500 focus:outline-none focus:border-[#3b82f6] transition"
                   />
                 </div>
               </div>
@@ -3352,7 +3363,7 @@ export default function AdminConsole({
               <button
                 type="button"
                 onClick={handleExportStoriesCsv}
-                className="rounded-lg border border-[#3F3F46] bg-[#27272A] text-white hover:bg-[#3F3F46] px-3.5 py-2 text-xs font-medium transition cursor-pointer flex items-center justify-center gap-2 flex-shrink-0"
+                className="rounded-lg border border-[#253349] bg-[#161e30] text-white hover:bg-[#253349] px-3.5 py-2 text-xs font-medium transition cursor-pointer flex items-center justify-center gap-2 flex-shrink-0"
               >
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
@@ -3363,13 +3374,13 @@ export default function AdminConsole({
 
             {/* Card 4 — Data Table Card */}
             {isLoadingStories ? (
-              <div className="bg-[#121214] rounded-xl border border-[#29292D] py-24 text-center text-xs text-gray-400">
+              <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] py-24 text-center text-xs text-slate-400">
                 Loading stories...
               </div>
             ) : filteredStories.length === 0 ? (
-              <div className="bg-[#121214] rounded-xl border border-[#29292D] p-12 text-center">
-                <p className="text-sm text-gray-200 font-semibold">No stories found</p>
-                <p className="text-xs text-gray-400 mt-1">
+              <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] p-12 text-center">
+                <p className="text-sm text-slate-200 font-semibold">No stories found</p>
+                <p className="text-xs text-slate-400 mt-1">
                   {storySearchQuery
                     ? `No story matches "${storySearchQuery}". Try another search.`
                     : "No stories in this filter category."}
@@ -3379,7 +3390,7 @@ export default function AdminConsole({
                     <button
                       type="button"
                       onClick={() => setStorySearchQuery("")}
-                      className="px-3 py-1.5 rounded-lg bg-[#27272A] border border-[#3F3F46] text-white text-xs hover:bg-[#3F3F46] cursor-pointer"
+                      className="px-3 py-1.5 rounded-lg bg-[#161e30] border border-[#253349] text-white text-xs hover:bg-[#253349] cursor-pointer"
                     >
                       Clear search
                     </button>
@@ -3387,16 +3398,16 @@ export default function AdminConsole({
                   <button
                     type="button"
                     onClick={openAddStoryModal}
-                    className="px-3.5 py-1.5 rounded-lg bg-[#F4F4F5] text-[#18181B] text-xs font-semibold hover:bg-gray-200 cursor-pointer"
+                    className="px-3.5 py-1.5 rounded-lg bg-blue-600 text-white shadow-sm shadow-blue-950/40 text-xs font-semibold hover:bg-slate-200 cursor-pointer"
                   >
                     + Add new story
                   </button>
                 </div>
               </div>
             ) : (
-              <div className="bg-[#121214] rounded-xl border border-[#29292D]">
+              <div className="bg-[#0e131f] rounded-xl border border-[#1e293b]">
                 {/* Table Header */}
-                <div className="hidden md:grid md:grid-cols-12 gap-4 px-5 py-3 bg-[#18181B] border-b border-[#29292D] rounded-t-xl text-[11px] font-bold text-gray-400 tracking-wider uppercase">
+                <div className="hidden md:grid md:grid-cols-12 gap-4 px-5 py-3 bg-[#111827] border-b border-[#1e293b] rounded-t-xl text-[11px] font-bold text-slate-400 tracking-wider uppercase">
                   <div className="col-span-5">Story</div>
                   <div className="col-span-2">Category</div>
                   <div className="col-span-2">Status</div>
@@ -3406,7 +3417,7 @@ export default function AdminConsole({
                 </div>
 
                 {/* Table Rows */}
-                <div className="divide-y divide-[#242427]">
+                <div className="divide-y divide-[#1e293b]">
                   {paginatedStories.map((story, pageIdx) => {
                     const originalIdx = stories.findIndex((s) => s.id === story.id);
                     const rowKey = story.id || String(originalIdx);
@@ -3417,7 +3428,7 @@ export default function AdminConsole({
                     return (
                       <div
                         key={rowKey}
-                        className={`px-5 py-4 grid grid-cols-1 md:grid-cols-12 items-center gap-4 hover:bg-[#1C1C1F] transition-colors ${
+                        className={`px-5 py-4 grid grid-cols-1 md:grid-cols-12 items-center gap-4 hover:bg-[#141b2b] transition-colors ${
                           !isStoryActive ? "opacity-65" : ""
                         }`}
                       >
@@ -3425,7 +3436,7 @@ export default function AdminConsole({
                         <div className="md:col-span-5 flex items-center gap-3.5 min-w-0">
                           <div
                             onClick={() => openEditStoryModal(originalIdx)}
-                            className="relative w-14 h-10 rounded-lg overflow-hidden bg-[#18181B] border border-[#29292D] flex-shrink-0 cursor-pointer group"
+                            className="relative w-14 h-10 rounded-lg overflow-hidden bg-[#111827] border border-[#1e293b] flex-shrink-0 cursor-pointer group"
                             title="Click to edit story"
                           >
                             {story.imageUrl ? (
@@ -3437,7 +3448,7 @@ export default function AdminConsole({
                                 className="object-cover object-center group-hover:scale-105 transition-transform duration-200"
                               />
                             ) : (
-                              <div className="w-full h-full flex items-center justify-center text-[10px] text-gray-500 font-mono">
+                              <div className="w-full h-full flex items-center justify-center text-[10px] text-slate-500 font-mono">
                                 IMG
                               </div>
                             )}
@@ -3446,12 +3457,12 @@ export default function AdminConsole({
                           <div className="min-w-0 flex-1">
                             <h3
                               onClick={() => openEditStoryModal(originalIdx)}
-                              className="text-sm font-bold text-gray-100 hover:text-white transition cursor-pointer truncate"
+                              className="text-sm font-bold text-slate-100 hover:text-white transition cursor-pointer truncate"
                               title={story.title}
                             >
                               {story.title || "Untitled Story"}
                             </h3>
-                            <p className="text-[11px] font-mono text-gray-400 truncate mt-0.5">
+                            <p className="text-[11px] font-mono text-slate-400 truncate mt-0.5">
                               /stories/{story.slug}
                             </p>
                           </div>
@@ -3459,7 +3470,7 @@ export default function AdminConsole({
 
                         {/* Category */}
                         <div className="md:col-span-2 flex items-center">
-                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#27272A] text-gray-300 border border-[#3F3F46]">
+                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#161e30] text-slate-300 border border-[#253349]">
                             {story.category || "News"}
                           </span>
                         </div>
@@ -3469,14 +3480,14 @@ export default function AdminConsole({
                           <span
                             className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium border ${
                               isStoryActive
-                                ? "bg-[#27272A] text-white border-[#52525B]"
-                                : "bg-[#121214] text-gray-500 border-[#29292D]"
+                                ? "bg-[#161e30] text-white border-[#3b82f6]"
+                                : "bg-[#0e131f] text-slate-500 border-[#1e293b]"
                             }`}
                           >
                             {isStoryActive ? "Active" : "Inactive"}
                           </span>
                           {story.isMain && (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#3F3F46] text-gray-100 border border-[#52525B]">
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#253349] text-slate-100 border border-[#3b82f6]">
                               Lead
                             </span>
                           )}
@@ -3490,8 +3501,8 @@ export default function AdminConsole({
                             title={story.isHero ? "Remove from Hero Carousel" : "Add to Hero Carousel"}
                             className={`w-6 h-6 rounded-md flex items-center justify-center transition cursor-pointer ${
                               story.isHero
-                                ? "bg-[#F4F4F5] text-[#18181B]"
-                                : "bg-[#18181B] border border-[#3F3F46] text-gray-500 hover:border-[#52525B]"
+                                ? "bg-blue-600 text-white shadow-sm shadow-blue-950/40"
+                                : "bg-[#111827] border border-[#253349] text-slate-500 hover:border-[#3b82f6]"
                             }`}
                           >
                             <svg className="w-3.5 h-3.5" fill={story.isHero ? "currentColor" : "none"} stroke="currentColor" viewBox="0 0 24 24">
@@ -3499,16 +3510,16 @@ export default function AdminConsole({
                             </svg>
                           </button>
                           {story.isHero && (
-                            <span className="text-[10px] font-mono text-gray-400">
+                            <span className="text-[10px] font-mono text-slate-400">
                               #{story.heroNumber || "01"}
                             </span>
                           )}
                         </div>
 
                         {/* Published */}
-                        <div className="md:col-span-1 text-xs text-gray-400 tabular-nums">
+                        <div className="md:col-span-1 text-xs text-slate-400 tabular-nums">
                           <div className="truncate">{story.date || "May 2026"}</div>
-                          <div className="text-[11px] text-gray-500 truncate">{story.readTime || "3 min"}</div>
+                          <div className="text-[11px] text-slate-500 truncate">{story.readTime || "3 min"}</div>
                         </div>
 
                         {/* Actions (3-dot icon menu) */}
@@ -3521,7 +3532,7 @@ export default function AdminConsole({
                             }}
                             aria-label="Story actions"
                             title="Actions"
-                            className="w-8 h-8 rounded-lg bg-[#18181B] text-gray-300 hover:bg-[#27272A] hover:text-white border border-[#29292D] flex items-center justify-center transition cursor-pointer"
+                            className="w-8 h-8 rounded-lg bg-[#111827] text-slate-300 hover:bg-[#161e30] hover:text-white border border-[#1e293b] flex items-center justify-center transition cursor-pointer"
                           >
                             <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
                               <circle cx="12" cy="5" r="1.75" />
@@ -3535,7 +3546,7 @@ export default function AdminConsole({
                               onClick={(e) => e.stopPropagation()}
                               className={`absolute right-0 ${
                                 openUpward ? "bottom-10" : "top-10"
-                              } z-40 w-48 rounded-xl bg-[#18181B] border border-[#3F3F46] py-1.5 shadow-xl`}
+                              } z-40 w-48 rounded-xl bg-[#111827] border border-[#253349] py-1.5 shadow-xl`}
                             >
                               <button
                                 type="button"
@@ -3543,9 +3554,9 @@ export default function AdminConsole({
                                   setOpenMenuKey(null);
                                   openEditStoryModal(originalIdx);
                                 }}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
                                 </svg>
                                 <span>Edit story</span>
@@ -3555,9 +3566,9 @@ export default function AdminConsole({
                                 href={`/stories/${story.slug}`}
                                 target="_blank"
                                 onClick={() => setOpenMenuKey(null)}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white flex items-center gap-2.5 transition"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white flex items-center gap-2.5 transition"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
                                 </svg>
                                 <span>View live</span>
@@ -3569,9 +3580,9 @@ export default function AdminConsole({
                                   setOpenMenuKey(null);
                                   handleToggleStoryActive(originalIdx);
                                 }}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
                                 </svg>
@@ -3584,9 +3595,9 @@ export default function AdminConsole({
                                   setOpenMenuKey(null);
                                   handleToggleHeroDirect(originalIdx);
                                 }}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 00.95.69h4.915c.969 0 1.371 1.24.588 1.81l-3.976 2.888a1 1 0 00-.363 1.118l1.518 4.674c.3.922-.755 1.688-1.538 1.118l-3.976-2.888a1 1 0 00-1.176 0l-3.976 2.888c-.783.57-1.838-.197-1.538-1.118l1.518-4.674a1 1 0 00-.363-1.118l-3.976-2.888c-.784-.57-.38-1.81.588-1.81h4.914a1 1 0 00.951-.69l1.519-4.674z" />
                                 </svg>
                                 <span>{story.isHero ? "Remove from Hero" : "Add to Hero"}</span>
@@ -3599,9 +3610,9 @@ export default function AdminConsole({
                                   setOpenMenuKey(null);
                                   handleMoveStory(originalIdx, "up");
                                 }}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white disabled:opacity-40 disabled:pointer-events-none flex items-center gap-2.5 transition cursor-pointer"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white disabled:opacity-40 disabled:pointer-events-none flex items-center gap-2.5 transition cursor-pointer"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 15l7-7 7 7" />
                                 </svg>
                                 <span>Move up</span>
@@ -3614,15 +3625,15 @@ export default function AdminConsole({
                                   setOpenMenuKey(null);
                                   handleMoveStory(originalIdx, "down");
                                 }}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white disabled:opacity-40 disabled:pointer-events-none flex items-center gap-2.5 transition cursor-pointer"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white disabled:opacity-40 disabled:pointer-events-none flex items-center gap-2.5 transition cursor-pointer"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
                                 </svg>
                                 <span>Move down</span>
                               </button>
 
-                              <div className="my-1 border-t border-[#29292D]" />
+                              <div className="my-1 border-t border-[#1e293b]" />
 
                               <button
                                 type="button"
@@ -3630,9 +3641,9 @@ export default function AdminConsole({
                                   setOpenMenuKey(null);
                                   handleDeleteStoryWithConfirm(originalIdx);
                                 }}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-300 hover:bg-[#27272A] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-300 hover:bg-[#161e30] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                                 </svg>
                                 <span>Delete story</span>
@@ -3646,17 +3657,17 @@ export default function AdminConsole({
                 </div>
 
                 {/* Integrated TablePagination Footer */}
-                <div className="bg-[#18181B] border-t border-[#29292D] rounded-b-xl px-5 py-3 flex flex-col sm:flex-row items-center justify-between gap-3">
-                  <p className="text-xs text-gray-400 tabular-nums">
+                <div className="bg-[#111827] border-t border-[#1e293b] rounded-b-xl px-5 py-3 flex flex-col sm:flex-row items-center justify-between gap-3">
+                  <p className="text-xs text-slate-400 tabular-nums">
                     Showing{" "}
-                    <span className="text-gray-200 font-semibold">
+                    <span className="text-slate-200 font-semibold">
                       {(safeStoryPage - 1) * storiesPerPage + 1}
                     </span>
                     &ndash;
-                    <span className="text-gray-200 font-semibold">
+                    <span className="text-slate-200 font-semibold">
                       {Math.min(safeStoryPage * storiesPerPage, filteredStories.length)}
                     </span>{" "}
-                    of <span className="text-gray-200 font-semibold">{filteredStories.length}</span> stories
+                    of <span className="text-slate-200 font-semibold">{filteredStories.length}</span> stories
                   </p>
 
                   <div className="flex items-center gap-1.5">
@@ -3664,7 +3675,7 @@ export default function AdminConsole({
                       type="button"
                       disabled={safeStoryPage <= 1}
                       onClick={() => setStoryPage((p) => Math.max(1, p - 1))}
-                      className="px-2.5 py-1 rounded-lg bg-[#121214] text-gray-400 border border-[#29292D] hover:bg-[#27272A] hover:text-white disabled:opacity-40 disabled:pointer-events-none text-xs transition cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg bg-[#0e131f] text-slate-400 border border-[#1e293b] hover:bg-[#161e30] hover:text-white disabled:opacity-40 disabled:pointer-events-none text-xs transition cursor-pointer"
                     >
                       Prev
                     </button>
@@ -3676,8 +3687,8 @@ export default function AdminConsole({
                         onClick={() => setStoryPage(pageNum)}
                         className={`w-7 h-7 rounded-lg text-xs tabular-nums transition cursor-pointer flex items-center justify-center ${
                           pageNum === safeStoryPage
-                            ? "bg-[#F4F4F5] text-[#18181B] font-bold"
-                            : "bg-[#121214] text-gray-400 border border-[#29292D] hover:bg-[#27272A] hover:text-white"
+                            ? "bg-blue-600 text-white shadow-sm shadow-blue-950/40 font-bold"
+                            : "bg-[#0e131f] text-slate-400 border border-[#1e293b] hover:bg-[#161e30] hover:text-white"
                         }`}
                       >
                         {pageNum}
@@ -3688,7 +3699,7 @@ export default function AdminConsole({
                       type="button"
                       disabled={safeStoryPage >= totalStoryPages}
                       onClick={() => setStoryPage((p) => Math.min(totalStoryPages, p + 1))}
-                      className="px-2.5 py-1 rounded-lg bg-[#121214] text-gray-400 border border-[#29292D] hover:bg-[#27272A] hover:text-white disabled:opacity-40 disabled:pointer-events-none text-xs transition cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg bg-[#0e131f] text-slate-400 border border-[#1e293b] hover:bg-[#161e30] hover:text-white disabled:opacity-40 disabled:pointer-events-none text-xs transition cursor-pointer"
                     >
                       Next
                     </button>
@@ -3701,17 +3712,12 @@ export default function AdminConsole({
             {/* EDIT & ADD STORY MODAL */}
             {/* =================================================================== */}
             {isStoryModalOpen && modalStory && (
-              <div
-                className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/80 backdrop-blur-md overflow-y-auto"
-                onClick={(e) => {
-                  if (e.target === e.currentTarget) closeStoryModal();
-                }}
-              >
-                <div className="relative w-full max-w-4xl max-h-[92vh] flex flex-col bg-[#111114] border border-white/10 rounded-2xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+              <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/80 backdrop-blur-md overflow-y-auto">
+                <div className="relative w-full max-w-4xl max-h-[92vh] flex flex-col bg-[#0e131f] border border-white/10 rounded-2xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
                   {/* Modal Sticky Header */}
-                  <div className="p-4 sm:p-5 border-b border-white/10 flex items-center justify-between bg-[#141417]/95 backdrop-blur-sm sticky top-0 z-20">
+                  <div className="p-4 sm:p-5 border-b border-white/10 flex items-center justify-between bg-[#0e1322]/95 backdrop-blur-sm sticky top-0 z-20">
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-7 h-7 rounded-lg bg-zinc-800 border border-zinc-700 flex items-center justify-center text-zinc-300 font-bold text-xs flex-shrink-0">
+                      <div className="w-7 h-7 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center text-slate-300 font-bold text-xs flex-shrink-0">
                         GX
                       </div>
                       <div className="min-w-0">
@@ -3720,37 +3726,28 @@ export default function AdminConsole({
                             {modalStoryIdx === null ? "Add new story & blog" : "Edit story details"}
                           </h3>
                           {modalStory.isHero && (
-                            <span className="px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider bg-zinc-800 text-zinc-200 border border-zinc-700">
+                            <span className="px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider bg-slate-800 text-slate-200 border border-slate-700">
                               Hero carousel active
                             </span>
                           )}
                         </div>
-                        <p className="text-[11px] text-zinc-400 truncate">
+                        <p className="text-[11px] text-slate-400 truncate">
                           {modalStory.title ? modalStory.title : "Fill in details below to publish or update."}
                         </p>
                       </div>
                     </div>
-
-                    <button
-                      type="button"
-                      onClick={closeStoryModal}
-                      aria-label="Close modal"
-                      className="w-8 h-8 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white flex items-center justify-center transition cursor-pointer text-base"
-                    >
-                      &times;
-                    </button>
                   </div>
 
                   {/* Modal Scrollable Body */}
-                  <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-6 text-xs text-zinc-300">
+                  <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-6 text-xs text-slate-300">
                     {/* Story Essentials */}
-                    <div className="p-4 sm:p-5 rounded-xl bg-[#111114] border border-white/10 space-y-4">
-                      <h4 className="text-xs font-semibold text-zinc-200 uppercase tracking-wider flex items-center gap-2">
+                    <div className="p-4 sm:p-5 rounded-xl bg-[#0e131f] border border-white/10 space-y-4">
+                      <h4 className="text-xs font-semibold text-slate-200 uppercase tracking-wider flex items-center gap-2">
                         <span>1. Story Essentials</span>
                       </h4>
 
                       <div>
-                        <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                        <label className="block text-xs font-medium text-slate-400 mb-1.5">
                           Story headline / title <span className="text-red-400">*</span>
                         </label>
                         <input
@@ -3758,14 +3755,28 @@ export default function AdminConsole({
                           value={modalStory.title}
                           onChange={(e) => updateModalStory("title", e.target.value)}
                           placeholder="e.g. The Witcher 4: New Gameplay Details Revealed"
-                          className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs placeholder-zinc-600 focus:outline-none focus:border-zinc-500 transition"
+                          className="w-full px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 text-white text-xs placeholder-slate-600 focus:outline-none focus:border-slate-500 transition"
+                        />
+                      </div>
+
+                      {/* Excerpt / Summary */}
+                      <div>
+                        <label className="block text-xs font-medium text-slate-400 mb-1.5">
+                          Story excerpt / summary
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={modalStory.description || ""}
+                          onChange={(e) => updateModalStory("description", e.target.value)}
+                          placeholder="Brief summary displayed on cards, social previews, and under the headline."
+                          className="w-full px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 text-white text-xs placeholder-slate-600 focus:outline-none focus:border-slate-500 transition resize-none leading-relaxed"
                         />
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div>
                           <div className="flex items-center justify-between mb-1.5">
-                            <label className="block text-xs font-medium text-zinc-400">
+                            <label className="block text-xs font-medium text-slate-400">
                               Category
                             </label>
                             <button
@@ -3774,7 +3785,7 @@ export default function AdminConsole({
                                 closeStoryModal();
                                 navigateToSection("stories", "categories");
                               }}
-                              className="text-[11px] text-zinc-400 hover:text-white transition cursor-pointer"
+                              className="text-[11px] text-slate-400 hover:text-white transition cursor-pointer"
                             >
                               + Manage
                             </button>
@@ -3782,7 +3793,7 @@ export default function AdminConsole({
                           <select
                             value={modalStory.category || ""}
                             onChange={(e) => updateModalStory("category", e.target.value)}
-                            className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs focus:outline-none focus:border-zinc-500 transition cursor-pointer"
+                            className="w-full px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 text-white text-xs focus:outline-none focus:border-slate-500 transition cursor-pointer"
                           >
                             {getSectionCategories("stories").map((cat) => (
                               <option key={cat.id} value={cat.name}>
@@ -3796,7 +3807,7 @@ export default function AdminConsole({
                           </select>
                         </div>
                         <div>
-                          <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                          <label className="block text-xs font-medium text-slate-400 mb-1.5">
                             Publication date
                           </label>
                           <input
@@ -3805,14 +3816,14 @@ export default function AdminConsole({
                             onChange={(e) =>
                               updateModalStory("date", e.target.value ? formatFromDateInput(e.target.value) : "")
                             }
-                            className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs [color-scheme:dark] focus:outline-none focus:border-zinc-500 transition"
+                            className="w-full px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 text-white text-xs [color-scheme:dark] focus:outline-none focus:border-slate-500 transition"
                           />
                         </div>
                         <div>
-                          <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                          <label className="block text-xs font-medium text-slate-400 mb-1.5">
                             Estimated read time
                           </label>
-                          <div className="flex items-center rounded-lg bg-[#09090b] border border-white/10 overflow-hidden focus-within:border-zinc-500 transition">
+                          <div className="flex items-center rounded-lg bg-[#080b11] border border-white/10 overflow-hidden focus-within:border-slate-500 transition">
                             <input
                               type="number"
                               min={1}
@@ -3824,7 +3835,7 @@ export default function AdminConsole({
                               }}
                               className="w-full px-3.5 py-2.5 bg-transparent text-white text-xs tabular-nums focus:outline-none"
                             />
-                            <span className="px-3 py-2.5 text-xs text-zinc-400 border-l border-white/10 bg-[#141417] whitespace-nowrap select-none">
+                            <span className="px-3 py-2.5 text-xs text-slate-400 border-l border-white/10 bg-[#0e1322] whitespace-nowrap select-none">
                               min read
                             </span>
                           </div>
@@ -3832,11 +3843,11 @@ export default function AdminConsole({
                       </div>
 
                       <div>
-                        <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                        <label className="block text-xs font-medium text-slate-400 mb-1.5">
                           URL slug path
                         </label>
                         <div className="flex items-center gap-2">
-                          <span className="px-3 py-2 rounded-lg bg-[#09090b] border border-white/10 text-zinc-500 font-mono text-xs">
+                          <span className="px-3 py-2 rounded-lg bg-[#080b11] border border-white/10 text-slate-500 font-mono text-xs">
                             /stories/
                           </span>
                           <input
@@ -3844,39 +3855,25 @@ export default function AdminConsole({
                             value={modalStory.slug || ""}
                             onChange={(e) => handleModalSlugChange(e.target.value)}
                             placeholder="witcher-4-gameplay"
-                            className="flex-1 px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs font-mono placeholder-zinc-600 focus:outline-none focus:border-zinc-500 transition"
+                            className="flex-1 px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 text-white text-xs font-mono placeholder-slate-600 focus:outline-none focus:border-slate-500 transition"
                           />
                         </div>
-                        <p className="text-[11px] text-zinc-500 mt-1">
-                          Dynamic blog page route: <code className="text-zinc-300 font-mono">/stories/{modalStory.slug || "your-slug"}</code>
+                        <p className="text-[11px] text-slate-500 mt-1">
+                          Dynamic blog page route: <code className="text-slate-300 font-mono">/stories/{modalStory.slug || "your-slug"}</code>
                         </p>
-                      </div>
-
-                      {/* Excerpt / Summary */}
-                      <div>
-                        <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                          Story excerpt / summary
-                        </label>
-                        <textarea
-                          rows={2}
-                          value={modalStory.description || ""}
-                          onChange={(e) => updateModalStory("description", e.target.value)}
-                          placeholder="Brief summary displayed on cards, social previews, and under the headline."
-                          className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs placeholder-zinc-600 focus:outline-none focus:border-zinc-500 transition resize-none leading-relaxed"
-                        />
                       </div>
                     </div>
 
                     {/* Featured Image & Media */}
-                    <div className="p-4 sm:p-5 rounded-xl bg-[#111114] border border-white/10 space-y-4">
-                      <h4 className="text-xs font-semibold text-zinc-200 uppercase tracking-wider">
+                    <div className="p-4 sm:p-5 rounded-xl bg-[#0e131f] border border-white/10 space-y-4">
+                      <h4 className="text-xs font-semibold text-slate-200 uppercase tracking-wider">
                         2. Featured Cover Image
                       </h4>
 
                       <div className="flex flex-col sm:flex-row items-start gap-4">
                         <div className="flex-1 w-full space-y-2">
-                          <label className="block text-xs font-medium text-zinc-400">
-                            Image URL or Upload File
+                          <label className="block text-xs font-medium text-slate-400">
+                            Image URL
                           </label>
                           <div className="flex items-center gap-2">
                             <input
@@ -3884,26 +3881,22 @@ export default function AdminConsole({
                               value={modalStory.imageUrl}
                               onChange={(e) => updateModalStory("imageUrl", e.target.value)}
                               placeholder="/images/stories/... or https://..."
-                              className="flex-1 px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs placeholder-zinc-600 focus:outline-none focus:border-zinc-500 transition"
-                            />
-                            <input
-                              ref={modalFileInputRef}
-                              type="file"
-                              accept="image/*"
-                              onChange={(e) => handleModalImageUpload(e, "imageUrl")}
-                              className="hidden"
+                              className="flex-1 px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 text-white text-xs placeholder-slate-600 focus:outline-none focus:border-slate-500 transition"
                             />
                             <button
                               type="button"
-                              onClick={() => modalFileInputRef.current?.click()}
-                              disabled={isUploading}
-                              className="px-3.5 py-2.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-zinc-300 text-xs font-medium border border-white/10 transition cursor-pointer flex-shrink-0"
+                              onClick={() =>
+                                openMediaPicker("Story Cover Image", (url) =>
+                                  updateModalStory("imageUrl", url)
+                                )
+                              }
+                              className="px-3.5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition cursor-pointer flex-shrink-0"
                             >
-                              {isUploading ? "Uploading..." : "Upload image"}
+                              Media Library
                             </button>
                           </div>
-                          <p className="text-[11px] text-zinc-400">
-                            Recommended size: <span className="text-zinc-200 font-mono">1200 &times; 675 px</span> (16:9 widescreen, JPG/PNG/WebP).
+                          <p className="text-[11px] text-slate-400">
+                            Recommended size: <span className="text-slate-200 font-mono">1200 &times; 675 px</span> (16:9 widescreen, JPG/PNG/WebP).
                           </p>
                           {uploadError && (
                             <p className="text-[11px] text-red-400">{uploadError}</p>
@@ -3912,7 +3905,7 @@ export default function AdminConsole({
 
                         {/* Live Thumbnail Preview */}
                         {modalStory.imageUrl && (
-                          <div className="relative w-32 h-20 rounded-lg overflow-hidden bg-zinc-900 border border-white/10 flex-shrink-0">
+                          <div className="relative w-32 h-20 rounded-lg overflow-hidden bg-slate-900 border border-white/10 flex-shrink-0">
                             <Image
                               src={modalStory.imageUrl}
                               alt="Cover preview"
@@ -3926,24 +3919,24 @@ export default function AdminConsole({
                     </div>
 
                     {/* Hero Carousel Placement Card */}
-                    <div className="p-4 sm:p-5 rounded-xl bg-[#111114] border border-zinc-700 space-y-4">
+                    <div className="p-4 sm:p-5 rounded-xl bg-[#0e131f] border border-slate-700 space-y-4">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-white/10">
                         <div>
                           <div className="flex items-center gap-2">
                             <h4 className="text-xs font-semibold text-white uppercase tracking-wider">
                               3. Hero Carousel Placement{" "}
-                              <span className="text-[11px] font-normal text-zinc-400 normal-case">(Optional)</span>
+                              <span className="text-[11px] font-normal text-slate-400 normal-case">(Optional)</span>
                             </h4>
                             <span className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider ${
                               modalStory.isHero
-                                ? "bg-zinc-800 text-zinc-200 border border-zinc-700"
-                                : "bg-zinc-800 text-zinc-400 border border-white/5"
+                                ? "bg-slate-800 text-slate-200 border border-slate-700"
+                                : "bg-slate-800 text-slate-400 border border-white/5"
                             }`}>
                               {modalStory.isHero ? "Featured in Carousel" : "Latest stories only"}
                             </span>
                           </div>
-                          <p className="text-[11px] text-zinc-400 mt-0.5">
-                            Feature this story inside the top homepage carousel slider.
+                          <p className="text-[11px] text-slate-400 mt-0.5">
+                            Feature this story inside the top homepage carousel slider (max 10 stories).
                           </p>
                         </div>
 
@@ -3953,8 +3946,8 @@ export default function AdminConsole({
                           onClick={toggleModalHero}
                           className={`px-4 py-2 rounded-lg text-xs font-semibold tracking-wide transition cursor-pointer flex items-center gap-1.5 shadow-sm ${
                             modalStory.isHero
-                              ? "bg-zinc-100 hover:bg-white text-zinc-950"
-                              : "bg-zinc-800 hover:bg-zinc-700 text-zinc-300 border border-zinc-700"
+                              ? "bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-950/40"
+                              : "bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
                           }`}
                         >
                           <span>&#9733;</span>
@@ -3966,20 +3959,107 @@ export default function AdminConsole({
                       {modalStory.isHero && (
                         <div className="pt-2 space-y-4">
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                            <div>
-                              <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                            <div className="relative">
+                              <label className="block text-xs font-medium text-slate-400 mb-1.5">
                                 Carousel slide number
                               </label>
-                              <input
-                                type="text"
-                                value={modalStory.heroNumber || "01"}
-                                onChange={(e) => updateModalStory("heroNumber", e.target.value)}
-                                placeholder="01"
-                                className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs font-mono placeholder-zinc-600 focus:outline-none focus:border-zinc-500 transition"
-                              />
+                              {(() => {
+                                const currentNum = String(
+                                  parseInt(modalStory.heroNumber || "1", 10) || 1
+                                ).padStart(2, "0");
+                                const takenByNumber = new Map<string, string>();
+                                stories.forEach((s, i) => {
+                                  if (i === modalStoryIdx || !s.isHero) return;
+                                  const num = String(
+                                    parseInt(s.heroNumber || "", 10)
+                                  ).padStart(2, "0");
+                                  if (num !== "NaN") {
+                                    takenByNumber.set(num, s.title || "Another story");
+                                  }
+                                });
+                                return (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setIsHeroNumberDropdownOpen((prev) => !prev)
+                                      }
+                                      className="w-full px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 hover:border-slate-500 text-white text-xs font-mono flex items-center justify-between transition cursor-pointer focus:outline-none focus:border-blue-500"
+                                      aria-haspopup="listbox"
+                                      aria-expanded={isHeroNumberDropdownOpen}
+                                    >
+                                      <span>{currentNum}</span>
+                                      <span className="text-slate-400 text-[10px]">
+                                        {isHeroNumberDropdownOpen ? "▲" : "▼"}
+                                      </span>
+                                    </button>
+                                    {isHeroNumberDropdownOpen && (
+                                      <>
+                                        <div
+                                          className="fixed inset-0 z-20"
+                                          onClick={() => setIsHeroNumberDropdownOpen(false)}
+                                        />
+                                        <ul
+                                          role="listbox"
+                                          aria-label="Carousel slide number"
+                                          className="absolute left-0 right-0 mt-1.5 z-30 rounded-lg bg-[#0b101b] border border-slate-700 shadow-2xl shadow-black/60 py-1 max-h-60 overflow-y-auto"
+                                        >
+                                          {Array.from({ length: 10 }, (_, idx) => {
+                                            const num = String(idx + 1).padStart(2, "0");
+                                            const occupiedBy = takenByNumber.get(num);
+                                            const isSelected = num === currentNum;
+                                            const isDisabled = Boolean(occupiedBy);
+                                            const tooltip = occupiedBy
+                                              ? `Other card ("${occupiedBy}") is set on this number. First re-position that.`
+                                              : undefined;
+                                            return (
+                                              <li
+                                                key={num}
+                                                role="option"
+                                                aria-selected={isSelected}
+                                                aria-disabled={isDisabled}
+                                                title={tooltip}
+                                                className="relative group"
+                                              >
+                                                <button
+                                                  type="button"
+                                                  disabled={isDisabled}
+                                                  onClick={() => {
+                                                    if (isDisabled) return;
+                                                    updateModalStory("heroNumber", num);
+                                                    setIsHeroNumberDropdownOpen(false);
+                                                  }}
+                                                  className={`w-full px-3 py-2 text-left text-xs font-mono flex items-center justify-between gap-2 transition ${
+                                                    isDisabled
+                                                      ? "text-slate-500/60 bg-[#080b11]/40 cursor-not-allowed opacity-60"
+                                                      : isSelected
+                                                      ? "bg-blue-600/20 text-blue-300 font-semibold cursor-pointer"
+                                                      : "text-slate-200 hover:bg-slate-800 cursor-pointer"
+                                                  }`}
+                                                >
+                                                  <span>{num}</span>
+                                                  {isDisabled ? (
+                                                    <span className="text-[10px] font-sans text-amber-400/70 truncate">
+                                                      In use
+                                                    </span>
+                                                  ) : isSelected ? (
+                                                    <span className="text-[10px] font-sans text-blue-400">
+                                                      Current
+                                                    </span>
+                                                  ) : null}
+                                                </button>
+                                              </li>
+                                            );
+                                          })}
+                                        </ul>
+                                      </>
+                                    )}
+                                  </>
+                                );
+                              })()}
                             </div>
                             <div>
-                              <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                              <label className="block text-xs font-medium text-slate-400 mb-1.5">
                                 Hero badge label
                               </label>
                               <input
@@ -3987,11 +4067,11 @@ export default function AdminConsole({
                                 value={modalStory.heroBadge || "Featured story"}
                                 onChange={(e) => updateModalStory("heroBadge", e.target.value)}
                                 placeholder="Featured story"
-                                className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs placeholder-zinc-600 focus:outline-none focus:border-zinc-500 transition"
+                                className="w-full px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 text-white text-xs placeholder-slate-600 focus:outline-none focus:border-slate-500 transition"
                               />
                             </div>
                             <div>
-                              <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                              <label className="block text-xs font-medium text-slate-400 mb-1.5">
                                 Hero CTA button text
                               </label>
                               <input
@@ -3999,38 +4079,8 @@ export default function AdminConsole({
                                 value={modalStory.heroCtaText || "Read full story"}
                                 onChange={(e) => updateModalStory("heroCtaText", e.target.value)}
                                 placeholder="Read full story"
-                                className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs placeholder-zinc-600 focus:outline-none focus:border-zinc-500 transition"
+                                className="w-full px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 text-white text-xs placeholder-slate-600 focus:outline-none focus:border-slate-500 transition"
                               />
-                            </div>
-                          </div>
-
-                          <div>
-                            <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                              Hero carousel custom image (optional override)
-                            </label>
-                            <div className="flex items-center gap-2">
-                              <input
-                                type="text"
-                                value={modalStory.heroImageUrl || modalStory.imageUrl}
-                                onChange={(e) => updateModalStory("heroImageUrl", e.target.value)}
-                                placeholder="Defaults to featured cover image above"
-                                className="flex-1 px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs placeholder-zinc-600 focus:outline-none focus:border-zinc-500 transition"
-                              />
-                              <input
-                                ref={modalHeroFileInputRef}
-                                type="file"
-                                accept="image/*"
-                                onChange={(e) => handleModalImageUpload(e, "heroImageUrl")}
-                                className="hidden"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => modalHeroFileInputRef.current?.click()}
-                                disabled={isUploading}
-                                className="px-3.5 py-2.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-medium border border-white/10 transition cursor-pointer flex-shrink-0"
-                              >
-                                Upload
-                              </button>
                             </div>
                           </div>
                         </div>
@@ -4038,26 +4088,26 @@ export default function AdminConsole({
                     </div>
 
                     {/* Blog Content in HTML */}
-                    <div className="p-4 sm:p-5 rounded-xl bg-[#111114] border border-white/10 space-y-4">
+                    <div className="p-4 sm:p-5 rounded-xl bg-[#0e131f] border border-white/10 space-y-4">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div>
-                          <h4 className="text-xs font-semibold text-zinc-200 uppercase tracking-wider">
+                          <h4 className="text-xs font-semibold text-slate-200 uppercase tracking-wider">
                             4. Full Article Blog Content (HTML)
                           </h4>
-                          <p className="text-[11px] text-zinc-400 mt-0.5">
-                            Write HTML content rendered on: <code className="text-zinc-300 font-mono">/stories/{modalStory.slug}</code>
+                          <p className="text-[11px] text-slate-400 mt-0.5">
+                            Write HTML content rendered on: <code className="text-slate-300 font-mono">/stories/{modalStory.slug}</code>
                           </p>
                         </div>
 
                         {/* Write vs Preview Tabs */}
-                        <div className="flex items-center gap-1 bg-[#09090b] p-1 rounded-lg border border-white/10 self-start sm:self-auto">
+                        <div className="flex items-center gap-1 bg-[#080b11] p-1 rounded-lg border border-white/10 self-start sm:self-auto">
                           <button
                             type="button"
                             onClick={() => setModalMarkdownTab("write")}
                             className={`px-3 py-1 rounded text-xs font-medium transition cursor-pointer ${
                               modalMarkdownTab === "write"
-                                ? "bg-zinc-800 text-white shadow-sm"
-                                : "text-zinc-400 hover:text-white"
+                                ? "bg-slate-800 text-white shadow-sm"
+                                : "text-slate-400 hover:text-white"
                             }`}
                           >
                             HTML Code
@@ -4067,8 +4117,8 @@ export default function AdminConsole({
                             onClick={() => setModalMarkdownTab("preview")}
                             className={`px-3 py-1 rounded text-xs font-medium transition cursor-pointer ${
                               modalMarkdownTab === "preview"
-                                ? "bg-zinc-800 text-white shadow-sm"
-                                : "text-zinc-400 hover:text-white"
+                                ? "bg-slate-800 text-white shadow-sm"
+                                : "text-slate-400 hover:text-white"
                             }`}
                           >
                             Live preview
@@ -4079,14 +4129,14 @@ export default function AdminConsole({
                       {modalMarkdownTab === "write" ? (
                         <div className="space-y-2">
                           {/* HTML Toolbar */}
-                          <div className="flex flex-wrap items-center gap-1.5 p-2 rounded-lg bg-[#09090b] border border-white/5 text-xs text-zinc-400">
-                            <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500 mr-1 select-none">
+                          <div className="flex flex-wrap items-center gap-1.5 p-2 rounded-lg bg-[#080b11] border border-white/5 text-xs text-slate-400">
+                            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 mr-1 select-none">
                               HTML:
                             </span>
                             <button
                               type="button"
                               onClick={() => insertModalMarkdown("<h2>", "</h2>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition cursor-pointer"
                               title="Heading 2"
                             >
                               &lt;h2&gt;
@@ -4094,7 +4144,7 @@ export default function AdminConsole({
                             <button
                               type="button"
                               onClick={() => insertModalMarkdown("<h3>", "</h3>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition cursor-pointer"
                               title="Heading 3"
                             >
                               &lt;h3&gt;
@@ -4102,16 +4152,16 @@ export default function AdminConsole({
                             <button
                               type="button"
                               onClick={() => insertModalMarkdown("<p>", "</p>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition cursor-pointer"
                               title="Paragraph"
                             >
                               &lt;p&gt;
                             </button>
-                            <span className="text-zinc-700">|</span>
+                            <span className="text-slate-700">|</span>
                             <button
                               type="button"
                               onClick={() => insertModalMarkdown("<strong>", "</strong>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition font-bold cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition font-bold cursor-pointer"
                               title="Bold"
                             >
                               B
@@ -4119,7 +4169,7 @@ export default function AdminConsole({
                             <button
                               type="button"
                               onClick={() => insertModalMarkdown("<em>", "</em>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition italic cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition italic cursor-pointer"
                               title="Italic"
                             >
                               I
@@ -4127,16 +4177,16 @@ export default function AdminConsole({
                             <button
                               type="button"
                               onClick={() => insertModalMarkdown("<blockquote>\n  <p>", "</p>\n</blockquote>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition cursor-pointer"
                               title="Blockquote"
                             >
                               &ldquo; Quote
                             </button>
-                            <span className="text-zinc-700">|</span>
+                            <span className="text-slate-700">|</span>
                             <button
                               type="button"
                               onClick={() => insertModalMarkdown("<ul>\n  <li>", "</li>\n</ul>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition cursor-pointer"
                               title="Bullet List"
                             >
                               &bull; List
@@ -4144,7 +4194,7 @@ export default function AdminConsole({
                             <button
                               type="button"
                               onClick={() => insertModalMarkdown('<a href="https://" target="_blank" rel="noreferrer">', "</a>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition cursor-pointer"
                               title="Link"
                             >
                               Link
@@ -4152,7 +4202,7 @@ export default function AdminConsole({
                             <button
                               type="button"
                               onClick={() => insertModalMarkdown("<pre><code>", "</code></pre>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition font-mono cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition font-mono cursor-pointer"
                               title="Code Block"
                             >
                               &lt;/&gt;
@@ -4165,12 +4215,12 @@ export default function AdminConsole({
                             value={modalStory.content || ""}
                             onChange={(e) => updateModalStory("content", e.target.value)}
                             placeholder="<h2>Story Overview</h2>&#10;<p>Write your article in HTML here...</p>"
-                            className="w-full px-3.5 py-3 rounded-lg bg-[#09090b] border border-white/10 text-white font-mono text-xs leading-relaxed placeholder-zinc-600 focus:outline-none focus:border-zinc-500 transition"
+                            className="w-full px-3.5 py-3 rounded-lg bg-[#080b11] border border-white/10 text-white font-mono text-xs leading-relaxed placeholder-slate-600 focus:outline-none focus:border-slate-500 transition"
                           />
                         </div>
                       ) : (
                         <div
-                          className="p-5 rounded-lg bg-[#09090b] border border-white/5 min-h-[300px] max-h-[460px] overflow-y-auto text-xs leading-relaxed text-zinc-300 prose prose-invert prose-zinc max-w-none story-content"
+                          className="p-5 rounded-lg bg-[#080b11] border border-white/5 min-h-[300px] max-h-[460px] overflow-y-auto text-xs leading-relaxed text-slate-300 prose prose-invert prose-blue max-w-none story-content"
                           dangerouslySetInnerHTML={{ __html: renderedModalMarkdown }}
                         />
                       )}
@@ -4178,13 +4228,13 @@ export default function AdminConsole({
                   </div>
 
                   {/* Modal Sticky Footer */}
-                  <div className="p-4 sm:p-5 border-t border-white/10 flex items-center justify-between bg-[#141417]/95 backdrop-blur-sm sticky bottom-0 z-20">
+                  <div className="p-4 sm:p-5 border-t border-white/10 flex items-center justify-between bg-[#0e1322]/95 backdrop-blur-sm sticky bottom-0 z-20">
                     <div className="flex items-center gap-3">
                       {modalStory.slug && (
                         <Link
                           href={`/stories/${modalStory.slug}`}
                           target="_blank"
-                          className="text-xs text-zinc-400 hover:text-white transition flex items-center gap-1"
+                          className="text-xs text-slate-400 hover:text-white transition flex items-center gap-1"
                         >
                           <span>Preview live page</span>
                           <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -4197,7 +4247,7 @@ export default function AdminConsole({
                         <button
                           type="button"
                           onClick={() => handleDeleteStoryWithConfirm(modalStoryIdx)}
-                          className="text-xs text-zinc-400 hover:text-red-400 transition cursor-pointer"
+                          className="text-xs text-slate-400 hover:text-red-400 transition cursor-pointer"
                         >
                           Delete story
                         </button>
@@ -4208,7 +4258,7 @@ export default function AdminConsole({
                       <button
                         type="button"
                         onClick={closeStoryModal}
-                        className="px-4 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white text-xs font-medium transition cursor-pointer"
+                        className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-medium transition cursor-pointer"
                       >
                         Cancel
                       </button>
@@ -4217,7 +4267,7 @@ export default function AdminConsole({
                         type="button"
                         onClick={handleSaveModalStory}
                         disabled={isSavingStories}
-                        className="px-5 py-2 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 font-semibold text-xs tracking-wide transition  disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
+                        className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-950/40 font-semibold text-xs tracking-wide transition  disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
                       >
                         {isSavingStories ? (
                           <>
@@ -4242,29 +4292,29 @@ export default function AdminConsole({
         {activeSubView === "items" && activeSection === "games" && (
           <div className="space-y-5">
             {/* Top Breadcrumb */}
-            <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs text-gray-400">
+            <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs text-slate-400">
               <Link href="/admin" className="hover:text-white transition flex items-center gap-1.5">
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
                 </svg>
                 <span>Admin</span>
               </Link>
-              <span className="text-gray-600">&gt;</span>
+              <span className="text-slate-600">&gt;</span>
               <span>Content</span>
-              <span className="text-gray-600">&gt;</span>
+              <span className="text-slate-600">&gt;</span>
               <span className="text-white font-semibold">Trending Games</span>
             </nav>
 
             {/* Card 1 — Header Card */}
-            <div className="bg-[#121214] rounded-xl border border-[#29292D] shadow-xs p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] shadow-xs p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
               <div>
                 <div className="flex flex-wrap items-center gap-2.5">
                   <h1 className="text-xl font-bold text-white tracking-tight">Trending Games</h1>
-                  <span className="bg-[#27272A] text-gray-200 border border-[#3F3F46] rounded-full px-2.5 py-0.5 text-xs font-bold tabular-nums">
+                  <span className="bg-blue-500/10 text-blue-300 border border-blue-500/25 rounded-full px-2.5 py-0.5 text-xs font-bold tabular-nums">
                     {games.length}
                   </span>
                 </div>
-                <p className="text-xs text-gray-400 mt-1">
+                <p className="text-xs text-slate-400 mt-1">
                   Manage the homepage Trending Games carousel, poster artwork, and dedicated game hubs.
                 </p>
               </div>
@@ -4274,7 +4324,7 @@ export default function AdminConsole({
                   type="button"
                   onClick={handleSaveGames}
                   disabled={isSavingGames}
-                  className="px-4 py-2 rounded-lg bg-[#27272A] hover:bg-[#3F3F46] text-white text-xs font-medium border border-[#3F3F46] transition cursor-pointer flex items-center gap-1.5 disabled:opacity-40 disabled:pointer-events-none"
+                  className="px-4 py-2 rounded-lg bg-[#161e30] hover:bg-[#253349] text-white text-xs font-medium border border-[#253349] transition cursor-pointer flex items-center gap-1.5 disabled:opacity-40 disabled:pointer-events-none"
                 >
                   {isSavingGames ? (
                     <>
@@ -4289,7 +4339,7 @@ export default function AdminConsole({
                 <button
                   type="button"
                   onClick={openAddGameModal}
-                  className="px-4 py-2 rounded-lg bg-[#F4F4F5] hover:bg-gray-200 text-[#18181B] text-xs font-semibold transition cursor-pointer flex items-center gap-1.5"
+                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-950/40 text-xs font-semibold transition cursor-pointer flex items-center gap-1.5"
                 >
                   <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
@@ -4300,7 +4350,7 @@ export default function AdminConsole({
             </div>
 
             {/* Card 2 — Status / Category Filter Strip */}
-            <div className="bg-[#121214] rounded-xl border border-[#29292D] p-3">
+            <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] p-3">
               <div className="flex items-center gap-2 overflow-x-auto">
                 {[
                   { key: "all" as const, label: "All", count: games.length },
@@ -4320,14 +4370,14 @@ export default function AdminConsole({
                       }}
                       className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer flex items-center gap-2 whitespace-nowrap ${
                         isActiveTab
-                          ? "bg-[#27272A] text-white border border-[#3F3F46] font-semibold"
-                          : "bg-transparent text-gray-400 hover:bg-[#1C1C1F] border border-transparent"
+                          ? "bg-blue-600/15 text-blue-400 border border-blue-500/40 font-semibold"
+                          : "bg-transparent text-slate-400 hover:bg-[#141b2b] border border-transparent"
                       }`}
                     >
                       <span>{tab.label}</span>
                       <span
                         className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
-                          isActiveTab ? "bg-[#3F3F46] text-white" : "bg-[#18181B] text-gray-400"
+                          isActiveTab ? "bg-[#253349] text-white" : "bg-[#111827] text-slate-400"
                         }`}
                       >
                         {tab.count}
@@ -4339,7 +4389,7 @@ export default function AdminConsole({
             </div>
 
             {/* Card 3 — Search & Export Toolbar */}
-            <div className="bg-[#121214] rounded-xl border border-[#29292D] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1 max-w-xl">
                 <select
                   value={gameSearchColumn}
@@ -4348,7 +4398,7 @@ export default function AdminConsole({
                     setGamePage(1);
                   }}
                   aria-label="Select search column"
-                  className="bg-[#18181B] border border-[#29292D] rounded-lg px-3 py-2 text-xs text-gray-200 focus:outline-none focus:border-[#52525B] transition cursor-pointer"
+                  className="bg-[#111827] border border-[#1e293b] rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-[#3b82f6] transition cursor-pointer"
                 >
                   <option value="all">Select Search Column...</option>
                   <option value="title">Title</option>
@@ -4358,7 +4408,7 @@ export default function AdminConsole({
 
                 <div className="relative flex-1">
                   <svg
-                    className="w-3.5 h-3.5 text-gray-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
                     fill="none"
                     stroke="currentColor"
                     viewBox="0 0 24 24"
@@ -4377,7 +4427,7 @@ export default function AdminConsole({
                         ? "Search games by title, genre, or slug..."
                         : `Search by ${gameSearchColumn}...`
                     }
-                    className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#18181B] border border-[#29292D] text-gray-100 text-xs placeholder:text-gray-500 focus:outline-none focus:border-[#52525B] transition"
+                    className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#111827] border border-[#1e293b] text-slate-100 text-xs placeholder:text-slate-500 focus:outline-none focus:border-[#3b82f6] transition"
                   />
                 </div>
               </div>
@@ -4385,7 +4435,7 @@ export default function AdminConsole({
               <button
                 type="button"
                 onClick={handleExportGamesCsv}
-                className="rounded-lg border border-[#3F3F46] bg-[#27272A] text-white hover:bg-[#3F3F46] px-3.5 py-2 text-xs font-medium transition cursor-pointer flex items-center justify-center gap-2 flex-shrink-0"
+                className="rounded-lg border border-[#253349] bg-[#161e30] text-white hover:bg-[#253349] px-3.5 py-2 text-xs font-medium transition cursor-pointer flex items-center justify-center gap-2 flex-shrink-0"
               >
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
@@ -4396,13 +4446,13 @@ export default function AdminConsole({
 
             {/* Card 4 — Data Table Card */}
             {isLoadingGames ? (
-              <div className="bg-[#121214] rounded-xl border border-[#29292D] py-24 text-center text-xs text-gray-400">
+              <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] py-24 text-center text-xs text-slate-400">
                 Loading trending games...
               </div>
             ) : filteredGames.length === 0 ? (
-              <div className="bg-[#121214] rounded-xl border border-[#29292D] p-12 text-center">
-                <p className="text-sm text-gray-200 font-semibold">No trending games found</p>
-                <p className="text-xs text-gray-400 mt-1">
+              <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] p-12 text-center">
+                <p className="text-sm text-slate-200 font-semibold">No trending games found</p>
+                <p className="text-xs text-slate-400 mt-1">
                   {gameSearchQuery
                     ? `No game matches "${gameSearchQuery}". Try another search.`
                     : "No games in this filter category."}
@@ -4412,7 +4462,7 @@ export default function AdminConsole({
                     <button
                       type="button"
                       onClick={() => setGameSearchQuery("")}
-                      className="px-3 py-1.5 rounded-lg bg-[#27272A] border border-[#3F3F46] text-white text-xs hover:bg-[#3F3F46] cursor-pointer"
+                      className="px-3 py-1.5 rounded-lg bg-[#161e30] border border-[#253349] text-white text-xs hover:bg-[#253349] cursor-pointer"
                     >
                       Clear search
                     </button>
@@ -4420,15 +4470,15 @@ export default function AdminConsole({
                   <button
                     type="button"
                     onClick={openAddGameModal}
-                    className="px-3.5 py-1.5 rounded-lg bg-[#F4F4F5] text-[#18181B] text-xs font-semibold hover:bg-gray-200 cursor-pointer"
+                    className="px-3.5 py-1.5 rounded-lg bg-blue-600 text-white shadow-sm shadow-blue-950/40 text-xs font-semibold hover:bg-slate-200 cursor-pointer"
                   >
                     + Add new game
                   </button>
                 </div>
               </div>
             ) : (
-              <div className="bg-[#121214] rounded-xl border border-[#29292D]">
-                <div className="hidden md:grid md:grid-cols-12 gap-4 px-5 py-3 bg-[#18181B] border-b border-[#29292D] rounded-t-xl text-[11px] font-bold text-gray-400 tracking-wider uppercase">
+              <div className="bg-[#0e131f] rounded-xl border border-[#1e293b]">
+                <div className="hidden md:grid md:grid-cols-12 gap-4 px-5 py-3 bg-[#111827] border-b border-[#1e293b] rounded-t-xl text-[11px] font-bold text-slate-400 tracking-wider uppercase">
                   <div className="col-span-5">Game</div>
                   <div className="col-span-3">Genre</div>
                   <div className="col-span-2">Status</div>
@@ -4436,7 +4486,7 @@ export default function AdminConsole({
                   <div className="col-span-1 text-right">Actions</div>
                 </div>
 
-                <div className="divide-y divide-[#242427]">
+                <div className="divide-y divide-[#1e293b]">
                   {paginatedGames.map((game, pageIdx) => {
                     const originalIdx = games.findIndex((g) => g.id === game.id);
                     const rowKey = game.id || String(originalIdx);
@@ -4447,7 +4497,7 @@ export default function AdminConsole({
                     return (
                       <div
                         key={rowKey}
-                        className={`px-5 py-4 grid grid-cols-1 md:grid-cols-12 items-center gap-4 hover:bg-[#1C1C1F] transition-colors ${
+                        className={`px-5 py-4 grid grid-cols-1 md:grid-cols-12 items-center gap-4 hover:bg-[#141b2b] transition-colors ${
                           !isGameActive ? "opacity-65" : ""
                         }`}
                       >
@@ -4455,7 +4505,7 @@ export default function AdminConsole({
                         <div className="md:col-span-5 flex items-center gap-3.5 min-w-0">
                           <div
                             onClick={() => openEditGameModal(originalIdx)}
-                            className="relative w-11 h-14 rounded-lg overflow-hidden bg-[#18181B] border border-[#29292D] flex-shrink-0 cursor-pointer group"
+                            className="relative w-11 h-14 rounded-lg overflow-hidden bg-[#111827] border border-[#1e293b] flex-shrink-0 cursor-pointer group"
                             title="Click to edit game"
                           >
                             {game.imageUrl ? (
@@ -4467,7 +4517,7 @@ export default function AdminConsole({
                                 className="object-cover object-center group-hover:scale-105 transition-transform duration-200"
                               />
                             ) : (
-                              <div className="w-full h-full flex items-center justify-center text-[10px] text-gray-500 font-mono">
+                              <div className="w-full h-full flex items-center justify-center text-[10px] text-slate-500 font-mono">
                                 GX
                               </div>
                             )}
@@ -4475,18 +4525,18 @@ export default function AdminConsole({
 
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2">
-                              <span className="font-mono text-[10px] text-gray-500">
+                              <span className="font-mono text-[10px] text-slate-500">
                                 #{String(originalIdx + 1).padStart(2, "0")}
                               </span>
                               <h3
                                 onClick={() => openEditGameModal(originalIdx)}
-                                className="text-sm font-bold text-gray-100 hover:text-white transition cursor-pointer truncate"
+                                className="text-sm font-bold text-slate-100 hover:text-white transition cursor-pointer truncate"
                                 title={game.title}
                               >
                                 {game.title || "Untitled Game"}
                               </h3>
                             </div>
-                            <p className="text-[11px] font-mono text-gray-400 truncate mt-0.5">
+                            <p className="text-[11px] font-mono text-slate-400 truncate mt-0.5">
                               /games/{game.slug}
                             </p>
                           </div>
@@ -4494,7 +4544,7 @@ export default function AdminConsole({
 
                         {/* Genre */}
                         <div className="md:col-span-3 flex items-center">
-                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#27272A] text-gray-300 border border-[#3F3F46] truncate">
+                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#161e30] text-slate-300 border border-[#253349] truncate">
                             {game.category || "Action / Adventure"}
                           </span>
                         </div>
@@ -4504,8 +4554,8 @@ export default function AdminConsole({
                           <span
                             className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium border ${
                               isGameActive
-                                ? "bg-[#27272A] text-white border-[#52525B]"
-                                : "bg-[#121214] text-gray-500 border-[#29292D]"
+                                ? "bg-[#161e30] text-white border-[#3b82f6]"
+                                : "bg-[#0e131f] text-slate-500 border-[#1e293b]"
                             }`}
                           >
                             {isGameActive ? "Active" : "Inactive"}
@@ -4520,8 +4570,8 @@ export default function AdminConsole({
                             title={game.isFeatured ? "Remove featured status" : "Make featured"}
                             className={`w-6 h-6 rounded-md flex items-center justify-center transition cursor-pointer ${
                               game.isFeatured
-                                ? "bg-[#F4F4F5] text-[#18181B]"
-                                : "bg-[#18181B] border border-[#3F3F46] text-gray-500 hover:border-[#52525B]"
+                                ? "bg-blue-600 text-white shadow-sm shadow-blue-950/40"
+                                : "bg-[#111827] border border-[#253349] text-slate-500 hover:border-[#3b82f6]"
                             }`}
                           >
                             <svg className="w-3.5 h-3.5" fill={game.isFeatured ? "currentColor" : "none"} stroke="currentColor" viewBox="0 0 24 24">
@@ -4540,7 +4590,7 @@ export default function AdminConsole({
                             }}
                             aria-label="Game actions"
                             title="Actions"
-                            className="w-8 h-8 rounded-lg bg-[#18181B] text-gray-300 hover:bg-[#27272A] hover:text-white border border-[#29292D] flex items-center justify-center transition cursor-pointer"
+                            className="w-8 h-8 rounded-lg bg-[#111827] text-slate-300 hover:bg-[#161e30] hover:text-white border border-[#1e293b] flex items-center justify-center transition cursor-pointer"
                           >
                             <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
                               <circle cx="12" cy="5" r="1.75" />
@@ -4554,7 +4604,7 @@ export default function AdminConsole({
                               onClick={(e) => e.stopPropagation()}
                               className={`absolute right-0 ${
                                 openUpward ? "bottom-10" : "top-10"
-                              } z-40 w-48 rounded-xl bg-[#18181B] border border-[#3F3F46] py-1.5 shadow-xl`}
+                              } z-40 w-48 rounded-xl bg-[#111827] border border-[#253349] py-1.5 shadow-xl`}
                             >
                               <button
                                 type="button"
@@ -4562,9 +4612,9 @@ export default function AdminConsole({
                                   setOpenMenuKey(null);
                                   openEditGameModal(originalIdx);
                                 }}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
                                 </svg>
                                 <span>Edit game</span>
@@ -4574,9 +4624,9 @@ export default function AdminConsole({
                                 href={`/games/${game.slug}`}
                                 target="_blank"
                                 onClick={() => setOpenMenuKey(null)}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white flex items-center gap-2.5 transition"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white flex items-center gap-2.5 transition"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
                                 </svg>
                                 <span>View hub</span>
@@ -4588,9 +4638,9 @@ export default function AdminConsole({
                                   setOpenMenuKey(null);
                                   handleToggleGameActive(originalIdx);
                                 }}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
                                 </svg>
@@ -4603,9 +4653,9 @@ export default function AdminConsole({
                                   setOpenMenuKey(null);
                                   handleToggleFeaturedDirect(originalIdx);
                                 }}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 00.95.69h4.915c.969 0 1.371 1.24.588 1.81l-3.976 2.888a1 1 0 00-.363 1.118l1.518 4.674c.3.922-.755 1.688-1.538 1.118l-3.976-2.888a1 1 0 00-1.176 0l-3.976 2.888c-.783.57-1.838-.197-1.538-1.118l1.518-4.674a1 1 0 00-.363-1.118l-3.976-2.888c-.784-.57-.38-1.81.588-1.81h4.914a1 1 0 00.951-.69l1.519-4.674z" />
                                 </svg>
                                 <span>{game.isFeatured ? "Unfeature" : "Mark featured"}</span>
@@ -4618,9 +4668,9 @@ export default function AdminConsole({
                                   setOpenMenuKey(null);
                                   handleMoveGame(originalIdx, "up");
                                 }}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white disabled:opacity-40 disabled:pointer-events-none flex items-center gap-2.5 transition cursor-pointer"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white disabled:opacity-40 disabled:pointer-events-none flex items-center gap-2.5 transition cursor-pointer"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 15l7-7 7 7" />
                                 </svg>
                                 <span>Move earlier</span>
@@ -4633,15 +4683,15 @@ export default function AdminConsole({
                                   setOpenMenuKey(null);
                                   handleMoveGame(originalIdx, "down");
                                 }}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white disabled:opacity-40 disabled:pointer-events-none flex items-center gap-2.5 transition cursor-pointer"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white disabled:opacity-40 disabled:pointer-events-none flex items-center gap-2.5 transition cursor-pointer"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
                                 </svg>
                                 <span>Move later</span>
                               </button>
 
-                              <div className="my-1 border-t border-[#29292D]" />
+                              <div className="my-1 border-t border-[#1e293b]" />
 
                               <button
                                 type="button"
@@ -4649,9 +4699,9 @@ export default function AdminConsole({
                                   setOpenMenuKey(null);
                                   handleDeleteGameWithConfirm(originalIdx);
                                 }}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-300 hover:bg-[#27272A] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-300 hover:bg-[#161e30] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                                 </svg>
                                 <span>Delete game</span>
@@ -4676,11 +4726,11 @@ export default function AdminConsole({
                   if (e.target === e.currentTarget) closeGameModal();
                 }}
               >
-                <div className="relative w-full max-w-4xl max-h-[92vh] flex flex-col bg-[#111114] border border-white/10 rounded-2xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+                <div className="relative w-full max-w-4xl max-h-[92vh] flex flex-col bg-[#0e131f] border border-white/10 rounded-2xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
                   {/* Modal Sticky Header */}
-                  <div className="p-4 sm:p-5 border-b border-white/10 flex items-center justify-between bg-[#141417]/95 backdrop-blur-sm sticky top-0 z-20">
+                  <div className="p-4 sm:p-5 border-b border-white/10 flex items-center justify-between bg-[#0e1322]/95 backdrop-blur-sm sticky top-0 z-20">
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-7 h-7 rounded-lg bg-zinc-800 border border-zinc-700 flex items-center justify-center text-zinc-300 font-bold text-xs flex-shrink-0">
+                      <div className="w-7 h-7 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center text-slate-300 font-bold text-xs flex-shrink-0">
                         GX
                       </div>
                       <div className="min-w-0">
@@ -4689,12 +4739,12 @@ export default function AdminConsole({
                             {modalGameIdx === null ? "Add new trending game" : "Edit game details"}
                           </h3>
                           {modalGame.isFeatured && (
-                            <span className="px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider bg-zinc-800 text-zinc-200 border border-zinc-700">
+                            <span className="px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider bg-slate-800 text-slate-200 border border-slate-700">
                               Featured in carousel
                             </span>
                           )}
                         </div>
-                        <p className="text-xs text-zinc-400 truncate">
+                        <p className="text-xs text-slate-400 truncate">
                           {modalGame.title || "Untitled"} &bull; /games/{modalGame.slug}
                         </p>
                       </div>
@@ -4703,7 +4753,7 @@ export default function AdminConsole({
                     <button
                       type="button"
                       onClick={closeGameModal}
-                      className="w-8 h-8 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/10 transition cursor-pointer text-lg leading-none"
+                      className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/10 transition cursor-pointer text-lg leading-none"
                     >
                       &times;
                     </button>
@@ -4712,9 +4762,9 @@ export default function AdminConsole({
                   {/* Modal Scrollable Body */}
                   <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6 scrollbar-thin">
                     {/* General Fields */}
-                    <div className="p-5 rounded-xl bg-[#111114] border border-white/10 space-y-4">
+                    <div className="p-5 rounded-xl bg-[#0e131f] border border-white/10 space-y-4">
                       <div className="flex items-center justify-between">
-                        <h4 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
+                        <h4 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
                           General Game Information
                         </h4>
                         <label className="flex items-center gap-2 cursor-pointer select-none">
@@ -4722,34 +4772,34 @@ export default function AdminConsole({
                             type="checkbox"
                             checked={modalGame.isFeatured}
                             onChange={toggleModalGameFeatured}
-                            className="rounded border-white/20 bg-[#09090b] text-zinc-300 focus:ring-zinc-500 w-4 h-4 cursor-pointer"
+                            className="rounded border-white/20 bg-[#080b11] text-slate-300 focus:ring-slate-500 w-4 h-4 cursor-pointer"
                           />
-                          <span className="text-xs font-medium text-zinc-300">Featured in Carousel</span>
+                          <span className="text-xs font-medium text-slate-300">Featured in Carousel</span>
                         </label>
                       </div>
 
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <div>
-                          <label className="block text-xs font-medium text-zinc-400 mb-1.5">Game Title</label>
+                          <label className="block text-xs font-medium text-slate-400 mb-1.5">Game Title</label>
                           <input
                             type="text"
                             value={modalGame.title}
                             onChange={(e) => updateModalGame("title", e.target.value)}
                             placeholder="e.g. GTA VI"
-                            className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs placeholder-zinc-600 focus:outline-none focus:border-zinc-500 transition"
+                            className="w-full px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 text-white text-xs placeholder-slate-600 focus:outline-none focus:border-slate-500 transition"
                           />
                         </div>
 
                         <div>
                           <div className="flex items-center justify-between mb-1.5">
-                            <label className="block text-xs font-medium text-zinc-400">Category / Genre</label>
+                            <label className="block text-xs font-medium text-slate-400">Category / Genre</label>
                             <button
                               type="button"
                               onClick={() => {
                                 closeGameModal();
                                 navigateToSection("games", "categories");
                               }}
-                              className="text-[11px] text-zinc-400 hover:text-white transition cursor-pointer"
+                              className="text-[11px] text-slate-400 hover:text-white transition cursor-pointer"
                             >
                               + Manage
                             </button>
@@ -4757,7 +4807,7 @@ export default function AdminConsole({
                           <select
                             value={modalGame.category || ""}
                             onChange={(e) => updateModalGame("category", e.target.value)}
-                            className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs focus:outline-none focus:border-zinc-500 transition cursor-pointer"
+                            className="w-full px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 text-white text-xs focus:outline-none focus:border-slate-500 transition cursor-pointer"
                           >
                             {getSectionCategories("games").map((cat) => (
                               <option key={cat.id} value={cat.name}>
@@ -4773,40 +4823,40 @@ export default function AdminConsole({
                       </div>
 
                       <div>
-                        <label className="block text-xs font-medium text-zinc-400 mb-1.5">URL Slug</label>
-                        <div className="flex items-center rounded-lg bg-[#09090b] border border-white/10 overflow-hidden focus-within:border-zinc-500 transition">
-                          <span className="px-3 text-xs text-zinc-500 font-mono select-none">/games/</span>
+                        <label className="block text-xs font-medium text-slate-400 mb-1.5">URL Slug</label>
+                        <div className="flex items-center rounded-lg bg-[#080b11] border border-white/10 overflow-hidden focus-within:border-slate-500 transition">
+                          <span className="px-3 text-xs text-slate-500 font-mono select-none">/games/</span>
                           <input
                             type="text"
                             value={modalGame.slug || ""}
                             onChange={(e) => handleModalGameSlugChange(e.target.value)}
                             placeholder="gta-vi"
-                            className="w-full py-2.5 pr-3 bg-transparent text-white font-mono text-xs placeholder-zinc-600 focus:outline-none"
+                            className="w-full py-2.5 pr-3 bg-transparent text-white font-mono text-xs placeholder-slate-600 focus:outline-none"
                           />
                         </div>
                       </div>
 
                       <div>
-                        <label className="block text-xs font-medium text-zinc-400 mb-1.5">Overview / Tagline</label>
+                        <label className="block text-xs font-medium text-slate-400 mb-1.5">Overview / Tagline</label>
                         <textarea
                           rows={2}
                           value={modalGame.description || ""}
                           onChange={(e) => updateModalGame("description", e.target.value)}
                           placeholder="Brief overview of this title on the homepage carousel..."
-                          className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs placeholder-zinc-600 focus:outline-none focus:border-zinc-500 transition"
+                          className="w-full px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 text-white text-xs placeholder-slate-600 focus:outline-none focus:border-slate-500 transition"
                         />
                       </div>
                     </div>
 
                     {/* Poster Artwork */}
-                    <div className="p-5 rounded-xl bg-[#111114] border border-white/10 space-y-4">
-                      <h4 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
+                    <div className="p-5 rounded-xl bg-[#0e131f] border border-white/10 space-y-4">
+                      <h4 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
                         Vertical Poster Artwork (3:4 ratio)
                       </h4>
 
                       <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 items-start">
                         <div className="sm:col-span-3">
-                          <div className="relative aspect-[3/4] rounded-lg overflow-hidden bg-zinc-900 border border-white/10">
+                          <div className="relative aspect-[3/4] rounded-lg overflow-hidden bg-slate-900 border border-white/10">
                             {modalGame.imageUrl ? (
                               <Image
                                 src={modalGame.imageUrl}
@@ -4816,7 +4866,7 @@ export default function AdminConsole({
                                 className="object-cover"
                               />
                             ) : (
-                              <div className="w-full h-full flex items-center justify-center text-xs text-zinc-600 font-mono">
+                              <div className="w-full h-full flex items-center justify-center text-xs text-slate-600 font-mono">
                                 No Poster
                               </div>
                             )}
@@ -4825,17 +4875,17 @@ export default function AdminConsole({
 
                         <div className="sm:col-span-9 space-y-3">
                           <div>
-                            <label className="block text-xs font-medium text-zinc-400 mb-1.5">Poster Image URL</label>
+                            <label className="block text-xs font-medium text-slate-400 mb-1.5">Poster Image URL</label>
                             <input
                               type="text"
                               value={modalGame.imageUrl || ""}
                               onChange={(e) => updateModalGame("imageUrl", e.target.value)}
                               placeholder="/images/games/gta-vi.jpg"
-                              className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs font-mono placeholder-zinc-600 focus:outline-none focus:border-zinc-500 transition"
+                              className="w-full px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 text-white text-xs font-mono placeholder-slate-600 focus:outline-none focus:border-slate-500 transition"
                             />
                           </div>
 
-                          <div>
+                          <div className="flex flex-wrap items-center gap-2">
                             <input
                               ref={modalGameFileInputRef}
                               type="file"
@@ -4845,17 +4895,28 @@ export default function AdminConsole({
                             />
                             <button
                               type="button"
+                              onClick={() =>
+                                openMediaPicker("Game Poster Image", (url) =>
+                                  updateModalGame("imageUrl", url)
+                                )
+                              }
+                              className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition cursor-pointer flex items-center gap-1.5"
+                            >
+                              <span>Choose from Media Library</span>
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => modalGameFileInputRef.current?.click()}
                               disabled={isUploading}
-                              className="px-3.5 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium border border-white/10 transition cursor-pointer flex items-center gap-1.5"
+                              className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium border border-white/10 transition cursor-pointer flex items-center gap-1.5"
                             >
-                              <svg className="w-3.5 h-3.5 text-zinc-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
                               </svg>
                               <span>{isUploading ? "Uploading..." : "Upload poster image"}</span>
                             </button>
-                            <p className="text-[11px] text-zinc-400 mt-2">
-                              Recommended size: <span className="text-zinc-200 font-mono">900 &times; 1200 px</span> (3:4 vertical poster, JPG/PNG/WebP).
+                            <p className="text-[11px] text-slate-400 mt-2">
+                              Recommended size: <span className="text-slate-200 font-mono">900 &times; 1200 px</span> (3:4 vertical poster, JPG/PNG/WebP).
                             </p>
                           </div>
                         </div>
@@ -4863,25 +4924,25 @@ export default function AdminConsole({
                     </div>
 
                     {/* Dedicated Game Hub Content (HTML) */}
-                    <div className="p-5 rounded-xl bg-[#111114] border border-white/10 space-y-4">
+                    <div className="p-5 rounded-xl bg-[#0e131f] border border-white/10 space-y-4">
                       <div className="flex items-center justify-between">
                         <div>
-                          <h4 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
+                          <h4 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
                             Dedicated Game Hub Content (HTML)
                           </h4>
-                          <p className="text-[11px] text-zinc-500">
+                          <p className="text-[11px] text-slate-500">
                             Write HTML content rendered when visitors click this game to read reviews and intelligence.
                           </p>
                         </div>
 
-                        <div className="flex items-center gap-1 p-1 bg-[#09090b] rounded-lg border border-white/5">
+                        <div className="flex items-center gap-1 p-1 bg-[#080b11] rounded-lg border border-white/5">
                           <button
                             type="button"
                             onClick={() => setModalGameMarkdownTab("write")}
                             className={`px-3 py-1 rounded text-xs font-medium transition cursor-pointer ${
                               modalGameMarkdownTab === "write"
-                                ? "bg-zinc-800 text-white"
-                                : "text-zinc-400 hover:text-white"
+                                ? "bg-slate-800 text-white"
+                                : "text-slate-400 hover:text-white"
                             }`}
                           >
                             HTML Code
@@ -4891,8 +4952,8 @@ export default function AdminConsole({
                             onClick={() => setModalGameMarkdownTab("preview")}
                             className={`px-3 py-1 rounded text-xs font-medium transition cursor-pointer ${
                               modalGameMarkdownTab === "preview"
-                                ? "bg-zinc-800 text-white"
-                                : "text-zinc-400 hover:text-white"
+                                ? "bg-slate-800 text-white"
+                                : "text-slate-400 hover:text-white"
                             }`}
                           >
                             Live preview
@@ -4903,14 +4964,14 @@ export default function AdminConsole({
                       {modalGameMarkdownTab === "write" ? (
                         <div className="space-y-2">
                           {/* HTML formatting toolbar */}
-                          <div className="flex flex-wrap items-center gap-1 p-1.5 rounded-lg bg-[#09090b] border border-white/5 text-xs text-zinc-400">
-                            <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500 mr-1 select-none">
+                          <div className="flex flex-wrap items-center gap-1 p-1.5 rounded-lg bg-[#080b11] border border-white/5 text-xs text-slate-400">
+                            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 mr-1 select-none">
                               HTML:
                             </span>
                             <button
                               type="button"
                               onClick={() => insertModalGameMarkdown("<h2>", "</h2>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition cursor-pointer"
                               title="Heading 2"
                             >
                               &lt;h2&gt;
@@ -4918,7 +4979,7 @@ export default function AdminConsole({
                             <button
                               type="button"
                               onClick={() => insertModalGameMarkdown("<h3>", "</h3>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition cursor-pointer"
                               title="Heading 3"
                             >
                               &lt;h3&gt;
@@ -4926,16 +4987,16 @@ export default function AdminConsole({
                             <button
                               type="button"
                               onClick={() => insertModalGameMarkdown("<p>", "</p>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition cursor-pointer"
                               title="Paragraph"
                             >
                               &lt;p&gt;
                             </button>
-                            <span className="text-zinc-700">|</span>
+                            <span className="text-slate-700">|</span>
                             <button
                               type="button"
                               onClick={() => insertModalGameMarkdown("<strong>", "</strong>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition font-bold cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition font-bold cursor-pointer"
                               title="Bold"
                             >
                               B
@@ -4943,7 +5004,7 @@ export default function AdminConsole({
                             <button
                               type="button"
                               onClick={() => insertModalGameMarkdown("<em>", "</em>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition italic cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition italic cursor-pointer"
                               title="Italic"
                             >
                               I
@@ -4951,16 +5012,16 @@ export default function AdminConsole({
                             <button
                               type="button"
                               onClick={() => insertModalGameMarkdown("<blockquote>\n  <p>", "</p>\n</blockquote>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition cursor-pointer"
                               title="Blockquote"
                             >
                               &ldquo; Quote
                             </button>
-                            <span className="text-zinc-700">|</span>
+                            <span className="text-slate-700">|</span>
                             <button
                               type="button"
                               onClick={() => insertModalGameMarkdown("<ul>\n  <li>", "</li>\n</ul>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition cursor-pointer"
                               title="Bullet List"
                             >
                               &bull; List
@@ -4968,7 +5029,7 @@ export default function AdminConsole({
                             <button
                               type="button"
                               onClick={() => insertModalGameMarkdown('<a href="https://" target="_blank" rel="noreferrer">', "</a>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition cursor-pointer"
                               title="Link"
                             >
                               Link
@@ -4976,7 +5037,7 @@ export default function AdminConsole({
                             <button
                               type="button"
                               onClick={() => insertModalGameMarkdown("<pre><code>", "</code></pre>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition font-mono cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition font-mono cursor-pointer"
                               title="Code Block"
                             >
                               &lt;/&gt;
@@ -4989,12 +5050,12 @@ export default function AdminConsole({
                             value={modalGame.content || ""}
                             onChange={(e) => updateModalGame("content", e.target.value)}
                             placeholder="<h2>Game Overview</h2>&#10;<p>Write your game intelligence and reviews in HTML here...</p>"
-                            className="w-full px-3.5 py-3 rounded-lg bg-[#09090b] border border-white/10 text-white font-mono text-xs leading-relaxed placeholder-zinc-600 focus:outline-none focus:border-zinc-500 transition"
+                            className="w-full px-3.5 py-3 rounded-lg bg-[#080b11] border border-white/10 text-white font-mono text-xs leading-relaxed placeholder-slate-600 focus:outline-none focus:border-slate-500 transition"
                           />
                         </div>
                       ) : (
                         <div
-                          className="p-5 rounded-lg bg-[#09090b] border border-white/5 min-h-[300px] max-h-[460px] overflow-y-auto text-xs leading-relaxed text-zinc-300 prose prose-invert prose-zinc max-w-none story-content"
+                          className="p-5 rounded-lg bg-[#080b11] border border-white/5 min-h-[300px] max-h-[460px] overflow-y-auto text-xs leading-relaxed text-slate-300 prose prose-invert prose-blue max-w-none story-content"
                           dangerouslySetInnerHTML={{ __html: renderedModalGameMarkdown }}
                         />
                       )}
@@ -5002,13 +5063,13 @@ export default function AdminConsole({
                   </div>
 
                   {/* Modal Sticky Footer */}
-                  <div className="p-4 sm:p-5 border-t border-white/10 flex items-center justify-between bg-[#141417]/95 backdrop-blur-sm sticky top-0 z-20">
+                  <div className="p-4 sm:p-5 border-t border-white/10 flex items-center justify-between bg-[#0e1322]/95 backdrop-blur-sm sticky top-0 z-20">
                     <div className="flex items-center gap-3">
                       {modalGame.slug && (
                         <Link
                           href={`/games/${modalGame.slug}`}
                           target="_blank"
-                          className="text-xs text-zinc-400 hover:text-white transition flex items-center gap-1"
+                          className="text-xs text-slate-400 hover:text-white transition flex items-center gap-1"
                         >
                           <span>Preview live page</span>
                           <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -5021,7 +5082,7 @@ export default function AdminConsole({
                         <button
                           type="button"
                           onClick={() => handleDeleteGameWithConfirm(modalGameIdx)}
-                          className="text-xs text-zinc-400 hover:text-red-400 transition cursor-pointer"
+                          className="text-xs text-slate-400 hover:text-red-400 transition cursor-pointer"
                         >
                           Delete game
                         </button>
@@ -5032,7 +5093,7 @@ export default function AdminConsole({
                       <button
                         type="button"
                         onClick={closeGameModal}
-                        className="px-4 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white text-xs font-medium transition cursor-pointer"
+                        className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-medium transition cursor-pointer"
                       >
                         Cancel
                       </button>
@@ -5041,7 +5102,7 @@ export default function AdminConsole({
                         type="button"
                         onClick={handleSaveModalGame}
                         disabled={isSavingGames}
-                        className="px-5 py-2 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 font-semibold text-xs tracking-wide transition  disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
+                        className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-950/40 font-semibold text-xs tracking-wide transition  disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
                       >
                         {isSavingGames ? (
                           <>
@@ -5066,29 +5127,29 @@ export default function AdminConsole({
         {activeSubView === "items" && activeSection === "analysis" && (
           <div className="space-y-5">
             {/* Top Breadcrumb */}
-            <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs text-gray-400">
+            <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs text-slate-400">
               <Link href="/admin" className="hover:text-white transition flex items-center gap-1.5">
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
                 </svg>
                 <span>Admin</span>
               </Link>
-              <span className="text-gray-600">&gt;</span>
+              <span className="text-slate-600">&gt;</span>
               <span>Content</span>
-              <span className="text-gray-600">&gt;</span>
+              <span className="text-slate-600">&gt;</span>
               <span className="text-white font-semibold">Deep Industry Analysis</span>
             </nav>
 
             {/* Card 1 — Header Card */}
-            <div className="bg-[#121214] rounded-xl border border-[#29292D] shadow-xs p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] shadow-xs p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
               <div>
                 <div className="flex flex-wrap items-center gap-2.5">
                   <h1 className="text-xl font-bold text-white tracking-tight">Deep Industry Analysis</h1>
-                  <span className="bg-[#27272A] text-gray-200 border border-[#3F3F46] rounded-full px-2.5 py-0.5 text-xs font-bold tabular-nums">
+                  <span className="bg-blue-500/10 text-blue-300 border border-blue-500/25 rounded-full px-2.5 py-0.5 text-xs font-bold tabular-nums">
                     {articles.length}
                   </span>
                 </div>
-                <p className="text-xs text-gray-400 mt-1">
+                <p className="text-xs text-slate-400 mt-1">
                   Manage the Deep Industry Analysis feed, widescreen banners, and in-depth market reports.
                 </p>
               </div>
@@ -5098,7 +5159,7 @@ export default function AdminConsole({
                   type="button"
                   onClick={handleSaveArticles}
                   disabled={isSavingArticles}
-                  className="px-4 py-2 rounded-lg bg-[#27272A] hover:bg-[#3F3F46] text-white text-xs font-medium border border-[#3F3F46] transition cursor-pointer flex items-center gap-1.5 disabled:opacity-40 disabled:pointer-events-none"
+                  className="px-4 py-2 rounded-lg bg-[#161e30] hover:bg-[#253349] text-white text-xs font-medium border border-[#253349] transition cursor-pointer flex items-center gap-1.5 disabled:opacity-40 disabled:pointer-events-none"
                 >
                   {isSavingArticles ? (
                     <>
@@ -5113,7 +5174,7 @@ export default function AdminConsole({
                 <button
                   type="button"
                   onClick={openAddArticleModal}
-                  className="px-4 py-2 rounded-lg bg-[#F4F4F5] hover:bg-gray-200 text-[#18181B] text-xs font-semibold transition cursor-pointer flex items-center gap-1.5"
+                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-950/40 text-xs font-semibold transition cursor-pointer flex items-center gap-1.5"
                 >
                   <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
@@ -5124,7 +5185,7 @@ export default function AdminConsole({
             </div>
 
             {/* Card 2 — Status / Category Filter Strip */}
-            <div className="bg-[#121214] rounded-xl border border-[#29292D] p-3">
+            <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] p-3">
               <div className="flex items-center gap-2 overflow-x-auto">
                 {[
                   { key: "all", label: "All", count: articles.length },
@@ -5157,14 +5218,14 @@ export default function AdminConsole({
                       }}
                       className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer flex items-center gap-2 whitespace-nowrap ${
                         isActiveTab
-                          ? "bg-[#27272A] text-white border border-[#3F3F46] font-semibold"
-                          : "bg-transparent text-gray-400 hover:bg-[#1C1C1F] border border-transparent"
+                          ? "bg-blue-600/15 text-blue-400 border border-blue-500/40 font-semibold"
+                          : "bg-transparent text-slate-400 hover:bg-[#141b2b] border border-transparent"
                       }`}
                     >
                       <span>{tab.label}</span>
                       <span
                         className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
-                          isActiveTab ? "bg-[#3F3F46] text-white" : "bg-[#18181B] text-gray-400"
+                          isActiveTab ? "bg-[#253349] text-white" : "bg-[#111827] text-slate-400"
                         }`}
                       >
                         {tab.count}
@@ -5176,7 +5237,7 @@ export default function AdminConsole({
             </div>
 
             {/* Card 3 — Search & Export Toolbar */}
-            <div className="bg-[#121214] rounded-xl border border-[#29292D] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1 max-w-xl">
                 <select
                   value={articleSearchColumn}
@@ -5185,7 +5246,7 @@ export default function AdminConsole({
                     setArticlePage(1);
                   }}
                   aria-label="Select search column"
-                  className="bg-[#18181B] border border-[#29292D] rounded-lg px-3 py-2 text-xs text-gray-200 focus:outline-none focus:border-[#52525B] transition cursor-pointer"
+                  className="bg-[#111827] border border-[#1e293b] rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-[#3b82f6] transition cursor-pointer"
                 >
                   <option value="all">Select Search Column...</option>
                   <option value="title">Title</option>
@@ -5195,7 +5256,7 @@ export default function AdminConsole({
 
                 <div className="relative flex-1">
                   <svg
-                    className="w-3.5 h-3.5 text-gray-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
                     fill="none"
                     stroke="currentColor"
                     viewBox="0 0 24 24"
@@ -5214,7 +5275,7 @@ export default function AdminConsole({
                         ? "Search reports by headline, category, or slug..."
                         : `Search by ${articleSearchColumn}...`
                     }
-                    className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#18181B] border border-[#29292D] text-gray-100 text-xs placeholder:text-gray-500 focus:outline-none focus:border-[#52525B] transition"
+                    className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#111827] border border-[#1e293b] text-slate-100 text-xs placeholder:text-slate-500 focus:outline-none focus:border-[#3b82f6] transition"
                   />
                 </div>
               </div>
@@ -5222,7 +5283,7 @@ export default function AdminConsole({
               <button
                 type="button"
                 onClick={handleExportArticlesCsv}
-                className="rounded-lg border border-[#3F3F46] bg-[#27272A] text-white hover:bg-[#3F3F46] px-3.5 py-2 text-xs font-medium transition cursor-pointer flex items-center justify-center gap-2 flex-shrink-0"
+                className="rounded-lg border border-[#253349] bg-[#161e30] text-white hover:bg-[#253349] px-3.5 py-2 text-xs font-medium transition cursor-pointer flex items-center justify-center gap-2 flex-shrink-0"
               >
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
@@ -5233,13 +5294,13 @@ export default function AdminConsole({
 
             {/* Card 4 — Data Table Card */}
             {isLoadingArticles ? (
-              <div className="bg-[#121214] rounded-xl border border-[#29292D] py-24 text-center text-xs text-gray-400">
+              <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] py-24 text-center text-xs text-slate-400">
                 Loading industry analysis reports...
               </div>
             ) : filteredArticles.length === 0 ? (
-              <div className="bg-[#121214] rounded-xl border border-[#29292D] p-12 text-center">
-                <p className="text-sm text-gray-200 font-semibold">No analysis reports found</p>
-                <p className="text-xs text-gray-400 mt-1">
+              <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] p-12 text-center">
+                <p className="text-sm text-slate-200 font-semibold">No analysis reports found</p>
+                <p className="text-xs text-slate-400 mt-1">
                   {articleSearchQuery
                     ? `No report matches "${articleSearchQuery}". Try another search.`
                     : "No reports in this filter category."}
@@ -5249,7 +5310,7 @@ export default function AdminConsole({
                     <button
                       type="button"
                       onClick={() => setArticleSearchQuery("")}
-                      className="px-3 py-1.5 rounded-lg bg-[#27272A] border border-[#3F3F46] text-white text-xs hover:bg-[#3F3F46] cursor-pointer"
+                      className="px-3 py-1.5 rounded-lg bg-[#161e30] border border-[#253349] text-white text-xs hover:bg-[#253349] cursor-pointer"
                     >
                       Clear search
                     </button>
@@ -5257,15 +5318,15 @@ export default function AdminConsole({
                   <button
                     type="button"
                     onClick={openAddArticleModal}
-                    className="px-3.5 py-1.5 rounded-lg bg-[#F4F4F5] text-[#18181B] text-xs font-semibold hover:bg-gray-200 cursor-pointer"
+                    className="px-3.5 py-1.5 rounded-lg bg-blue-600 text-white shadow-sm shadow-blue-950/40 text-xs font-semibold hover:bg-slate-200 cursor-pointer"
                   >
                     + Add new report
                   </button>
                 </div>
               </div>
             ) : (
-              <div className="bg-[#121214] rounded-xl border border-[#29292D]">
-                <div className="hidden md:grid md:grid-cols-12 gap-4 px-5 py-3 bg-[#18181B] border-b border-[#29292D] rounded-t-xl text-[11px] font-bold text-gray-400 tracking-wider uppercase">
+              <div className="bg-[#0e131f] rounded-xl border border-[#1e293b]">
+                <div className="hidden md:grid md:grid-cols-12 gap-4 px-5 py-3 bg-[#111827] border-b border-[#1e293b] rounded-t-xl text-[11px] font-bold text-slate-400 tracking-wider uppercase">
                   <div className="col-span-5">Report</div>
                   <div className="col-span-2">Category</div>
                   <div className="col-span-2">Status</div>
@@ -5273,7 +5334,7 @@ export default function AdminConsole({
                   <div className="col-span-1 text-right">Actions</div>
                 </div>
 
-                <div className="divide-y divide-[#242427]">
+                <div className="divide-y divide-[#1e293b]">
                   {paginatedArticles.map((article, pageIdx) => {
                     const originalIdx = articles.findIndex((a) => a.id === article.id);
                     const rowKey = article.id || String(originalIdx);
@@ -5284,7 +5345,7 @@ export default function AdminConsole({
                     return (
                       <div
                         key={rowKey}
-                        className={`px-5 py-4 grid grid-cols-1 md:grid-cols-12 items-center gap-4 hover:bg-[#1C1C1F] transition-colors ${
+                        className={`px-5 py-4 grid grid-cols-1 md:grid-cols-12 items-center gap-4 hover:bg-[#141b2b] transition-colors ${
                           !isArticleActive ? "opacity-65" : ""
                         }`}
                       >
@@ -5292,7 +5353,7 @@ export default function AdminConsole({
                         <div className="md:col-span-5 flex items-center gap-3.5 min-w-0">
                           <div
                             onClick={() => openEditArticleModal(originalIdx)}
-                            className="relative w-14 h-10 rounded-lg overflow-hidden bg-[#18181B] border border-[#29292D] flex-shrink-0 cursor-pointer group"
+                            className="relative w-14 h-10 rounded-lg overflow-hidden bg-[#111827] border border-[#1e293b] flex-shrink-0 cursor-pointer group"
                             title="Click to edit report"
                           >
                             {article.imageUrl ? (
@@ -5304,7 +5365,7 @@ export default function AdminConsole({
                                 className="object-cover object-center group-hover:scale-105 transition-transform duration-200"
                               />
                             ) : (
-                              <div className="w-full h-full flex items-center justify-center text-[10px] text-gray-500 font-mono">
+                              <div className="w-full h-full flex items-center justify-center text-[10px] text-slate-500 font-mono">
                                 GX
                               </div>
                             )}
@@ -5312,18 +5373,18 @@ export default function AdminConsole({
 
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2">
-                              <span className="font-mono text-[10px] font-bold text-gray-400">
+                              <span className="font-mono text-[10px] font-bold text-slate-400">
                                 #{article.number || String(originalIdx + 1).padStart(2, "0")}
                               </span>
                               <h3
                                 onClick={() => openEditArticleModal(originalIdx)}
-                                className="text-sm font-bold text-gray-100 hover:text-white transition cursor-pointer truncate"
+                                className="text-sm font-bold text-slate-100 hover:text-white transition cursor-pointer truncate"
                                 title={article.title}
                               >
                                 {article.title || "Untitled Report"}
                               </h3>
                             </div>
-                            <p className="text-[11px] font-mono text-gray-400 truncate mt-0.5">
+                            <p className="text-[11px] font-mono text-slate-400 truncate mt-0.5">
                               /analysis/{article.slug}
                             </p>
                           </div>
@@ -5331,7 +5392,7 @@ export default function AdminConsole({
 
                         {/* Category */}
                         <div className="md:col-span-2 flex items-center">
-                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#27272A] text-gray-300 border border-[#3F3F46] truncate">
+                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#161e30] text-slate-300 border border-[#253349] truncate">
                             {article.category || "Market Report"}
                           </span>
                         </div>
@@ -5341,8 +5402,8 @@ export default function AdminConsole({
                           <span
                             className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium border ${
                               isArticleActive
-                                ? "bg-[#27272A] text-white border-[#52525B]"
-                                : "bg-[#121214] text-gray-500 border-[#29292D]"
+                                ? "bg-[#161e30] text-white border-[#3b82f6]"
+                                : "bg-[#0e131f] text-slate-500 border-[#1e293b]"
                             }`}
                           >
                             {isArticleActive ? "Active" : "Inactive"}
@@ -5350,9 +5411,9 @@ export default function AdminConsole({
                         </div>
 
                         {/* Published */}
-                        <div className="md:col-span-2 text-xs text-gray-400 tabular-nums">
+                        <div className="md:col-span-2 text-xs text-slate-400 tabular-nums">
                           <div className="truncate">{article.date || "May 2026"}</div>
-                          <div className="text-[11px] text-gray-500 truncate">{article.readTime || "5 min read"}</div>
+                          <div className="text-[11px] text-slate-500 truncate">{article.readTime || "5 min read"}</div>
                         </div>
 
                         {/* Actions (3-dot icon menu) */}
@@ -5365,7 +5426,7 @@ export default function AdminConsole({
                             }}
                             aria-label="Report actions"
                             title="Actions"
-                            className="w-8 h-8 rounded-lg bg-[#18181B] text-gray-300 hover:bg-[#27272A] hover:text-white border border-[#29292D] flex items-center justify-center transition cursor-pointer"
+                            className="w-8 h-8 rounded-lg bg-[#111827] text-slate-300 hover:bg-[#161e30] hover:text-white border border-[#1e293b] flex items-center justify-center transition cursor-pointer"
                           >
                             <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
                               <circle cx="12" cy="5" r="1.75" />
@@ -5379,7 +5440,7 @@ export default function AdminConsole({
                               onClick={(e) => e.stopPropagation()}
                               className={`absolute right-0 ${
                                 openUpward ? "bottom-10" : "top-10"
-                              } z-40 w-48 rounded-xl bg-[#18181B] border border-[#3F3F46] py-1.5 shadow-xl`}
+                              } z-40 w-48 rounded-xl bg-[#111827] border border-[#253349] py-1.5 shadow-xl`}
                             >
                               <button
                                 type="button"
@@ -5387,9 +5448,9 @@ export default function AdminConsole({
                                   setOpenMenuKey(null);
                                   openEditArticleModal(originalIdx);
                                 }}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
                                 </svg>
                                 <span>Edit report</span>
@@ -5399,9 +5460,9 @@ export default function AdminConsole({
                                 href={`/analysis/${article.slug}`}
                                 target="_blank"
                                 onClick={() => setOpenMenuKey(null)}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white flex items-center gap-2.5 transition"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white flex items-center gap-2.5 transition"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
                                 </svg>
                                 <span>View live</span>
@@ -5413,9 +5474,9 @@ export default function AdminConsole({
                                   setOpenMenuKey(null);
                                   handleToggleArticleActive(originalIdx);
                                 }}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
                                 </svg>
@@ -5429,9 +5490,9 @@ export default function AdminConsole({
                                   setOpenMenuKey(null);
                                   handleMoveArticle(originalIdx, "up");
                                 }}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white disabled:opacity-40 disabled:pointer-events-none flex items-center gap-2.5 transition cursor-pointer"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white disabled:opacity-40 disabled:pointer-events-none flex items-center gap-2.5 transition cursor-pointer"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 15l7-7 7 7" />
                                 </svg>
                                 <span>Move up</span>
@@ -5444,15 +5505,15 @@ export default function AdminConsole({
                                   setOpenMenuKey(null);
                                   handleMoveArticle(originalIdx, "down");
                                 }}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white disabled:opacity-40 disabled:pointer-events-none flex items-center gap-2.5 transition cursor-pointer"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white disabled:opacity-40 disabled:pointer-events-none flex items-center gap-2.5 transition cursor-pointer"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
                                 </svg>
                                 <span>Move down</span>
                               </button>
 
-                              <div className="my-1 border-t border-[#29292D]" />
+                              <div className="my-1 border-t border-[#1e293b]" />
 
                               <button
                                 type="button"
@@ -5460,9 +5521,9 @@ export default function AdminConsole({
                                   setOpenMenuKey(null);
                                   handleDeleteArticleWithConfirm(originalIdx);
                                 }}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-300 hover:bg-[#27272A] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-300 hover:bg-[#161e30] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                                 </svg>
                                 <span>Delete report</span>
@@ -5487,18 +5548,18 @@ export default function AdminConsole({
                   if (e.target === e.currentTarget) closeArticleModal();
                 }}
               >
-                <div className="relative w-full max-w-4xl max-h-[92vh] flex flex-col bg-[#111114] border border-white/10 rounded-2xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+                <div className="relative w-full max-w-4xl max-h-[92vh] flex flex-col bg-[#0e131f] border border-white/10 rounded-2xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
                   {/* Modal Sticky Header */}
-                  <div className="p-4 sm:p-5 border-b border-white/10 flex items-center justify-between bg-[#141417]/95 backdrop-blur-sm sticky top-0 z-20">
+                  <div className="p-4 sm:p-5 border-b border-white/10 flex items-center justify-between bg-[#0e1322]/95 backdrop-blur-sm sticky top-0 z-20">
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-7 h-7 rounded-lg bg-zinc-800 border border-zinc-700 flex items-center justify-center text-zinc-300 font-bold text-xs flex-shrink-0">
+                      <div className="w-7 h-7 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center text-slate-300 font-bold text-xs flex-shrink-0">
                         #{modalArticle.number || "01"}
                       </div>
                       <div className="min-w-0">
                         <h3 className="text-sm sm:text-base font-bold text-white tracking-tight truncate">
                           {modalArticleIdx === null ? "Add new industry report" : "Edit industry analysis report"}
                         </h3>
-                        <p className="text-xs text-zinc-400 truncate">
+                        <p className="text-xs text-slate-400 truncate">
                           {modalArticle.title || "Untitled"} &bull; /analysis/{modalArticle.slug}
                         </p>
                       </div>
@@ -5507,7 +5568,7 @@ export default function AdminConsole({
                     <button
                       type="button"
                       onClick={closeArticleModal}
-                      className="w-8 h-8 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/10 transition cursor-pointer text-lg leading-none"
+                      className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/10 transition cursor-pointer text-lg leading-none"
                     >
                       &times;
                     </button>
@@ -5516,33 +5577,33 @@ export default function AdminConsole({
                   {/* Modal Scrollable Body */}
                   <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6 scrollbar-thin">
                     {/* General Fields */}
-                    <div className="p-5 rounded-xl bg-[#111114] border border-white/10 space-y-4">
-                      <h4 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
+                    <div className="p-5 rounded-xl bg-[#0e131f] border border-white/10 space-y-4">
+                      <h4 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
                         Report Overview
                       </h4>
 
                       <div>
-                        <label className="block text-xs font-medium text-zinc-400 mb-1.5">Headline / Title</label>
+                        <label className="block text-xs font-medium text-slate-400 mb-1.5">Headline / Title</label>
                         <input
                           type="text"
                           value={modalArticle.title}
                           onChange={(e) => updateModalArticle("title", e.target.value)}
                           placeholder="e.g. Why Ubisoft Keeps Losing Players"
-                          className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs placeholder-zinc-600 focus:outline-none focus:border-zinc-500 transition"
+                          className="w-full px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 text-white text-xs placeholder-slate-600 focus:outline-none focus:border-slate-500 transition"
                         />
                       </div>
 
                       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                         <div>
                           <div className="flex items-center justify-between mb-1.5">
-                            <label className="block text-xs font-medium text-zinc-400">Category</label>
+                            <label className="block text-xs font-medium text-slate-400">Category</label>
                             <button
                               type="button"
                               onClick={() => {
                                 closeArticleModal();
                                 navigateToSection("analysis", "categories");
                               }}
-                              className="text-[11px] text-zinc-400 hover:text-white transition cursor-pointer"
+                              className="text-[11px] text-slate-400 hover:text-white transition cursor-pointer"
                             >
                               + Manage
                             </button>
@@ -5550,7 +5611,7 @@ export default function AdminConsole({
                           <select
                             value={modalArticle.category || ""}
                             onChange={(e) => updateModalArticle("category", e.target.value)}
-                            className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs focus:outline-none focus:border-zinc-500 transition cursor-pointer"
+                            className="w-full px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 text-white text-xs focus:outline-none focus:border-slate-500 transition cursor-pointer"
                           >
                             {getSectionCategories("analysis").map((cat) => (
                               <option key={cat.id} value={cat.name}>
@@ -5565,20 +5626,20 @@ export default function AdminConsole({
                         </div>
 
                         <div>
-                          <label className="block text-xs font-medium text-zinc-400 mb-1.5">Date</label>
+                          <label className="block text-xs font-medium text-slate-400 mb-1.5">Date</label>
                           <input
                             type="date"
                             value={toDateInputValue(modalArticle.date)}
                             onChange={(e) =>
                               updateModalArticle("date", e.target.value ? formatFromDateInput(e.target.value) : "")
                             }
-                            className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs [color-scheme:dark] focus:outline-none focus:border-zinc-500 transition"
+                            className="w-full px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 text-white text-xs [color-scheme:dark] focus:outline-none focus:border-slate-500 transition"
                           />
                         </div>
 
                         <div>
-                          <label className="block text-xs font-medium text-zinc-400 mb-1.5">Read Time</label>
-                          <div className="flex items-center rounded-lg bg-[#09090b] border border-white/10 overflow-hidden focus-within:border-zinc-500 transition">
+                          <label className="block text-xs font-medium text-slate-400 mb-1.5">Read Time</label>
+                          <div className="flex items-center rounded-lg bg-[#080b11] border border-white/10 overflow-hidden focus-within:border-slate-500 transition">
                             <input
                               type="number"
                               min={1}
@@ -5590,7 +5651,7 @@ export default function AdminConsole({
                               }}
                               className="w-full px-3.5 py-2.5 bg-transparent text-white text-xs tabular-nums focus:outline-none"
                             />
-                            <span className="px-3 py-2.5 text-xs text-zinc-400 border-l border-white/10 bg-[#141417] whitespace-nowrap select-none">
+                            <span className="px-3 py-2.5 text-xs text-slate-400 border-l border-white/10 bg-[#0e1322] whitespace-nowrap select-none">
                               min read
                             </span>
                           </div>
@@ -5598,40 +5659,40 @@ export default function AdminConsole({
                       </div>
 
                       <div>
-                        <label className="block text-xs font-medium text-zinc-400 mb-1.5">URL Slug</label>
-                        <div className="flex items-center rounded-lg bg-[#09090b] border border-white/10 overflow-hidden focus-within:border-zinc-500 transition">
-                          <span className="px-3 text-xs text-zinc-500 font-mono select-none">/analysis/</span>
+                        <label className="block text-xs font-medium text-slate-400 mb-1.5">URL Slug</label>
+                        <div className="flex items-center rounded-lg bg-[#080b11] border border-white/10 overflow-hidden focus-within:border-slate-500 transition">
+                          <span className="px-3 text-xs text-slate-500 font-mono select-none">/analysis/</span>
                           <input
                             type="text"
                             value={modalArticle.slug || ""}
                             onChange={(e) => handleModalArticleSlugChange(e.target.value)}
                             placeholder="why-ubisoft-keeps-losing-players"
-                            className="w-full py-2.5 pr-3 bg-transparent text-white font-mono text-xs placeholder-zinc-600 focus:outline-none"
+                            className="w-full py-2.5 pr-3 bg-transparent text-white font-mono text-xs placeholder-slate-600 focus:outline-none"
                           />
                         </div>
                       </div>
 
                       <div>
-                        <label className="block text-xs font-medium text-zinc-400 mb-1.5">Executive Synopsis</label>
+                        <label className="block text-xs font-medium text-slate-400 mb-1.5">Executive Synopsis</label>
                         <textarea
                           rows={2}
                           value={modalArticle.description || ""}
                           onChange={(e) => updateModalArticle("description", e.target.value)}
                           placeholder="Brief executive synopsis of the market trends or engineering breakthrough..."
-                          className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs placeholder-zinc-600 focus:outline-none focus:border-zinc-500 transition"
+                          className="w-full px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 text-white text-xs placeholder-slate-600 focus:outline-none focus:border-slate-500 transition"
                         />
                       </div>
                     </div>
 
                     {/* Widescreen Banner Artwork */}
-                    <div className="p-5 rounded-xl bg-[#111114] border border-white/10 space-y-4">
-                      <h4 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
+                    <div className="p-5 rounded-xl bg-[#0e131f] border border-white/10 space-y-4">
+                      <h4 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
                         Widescreen Banner Artwork
                       </h4>
 
                       <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 items-start">
                         <div className="sm:col-span-4">
-                          <div className="relative aspect-[16/9] rounded-lg overflow-hidden bg-zinc-900 border border-white/10">
+                          <div className="relative aspect-[16/9] rounded-lg overflow-hidden bg-slate-900 border border-white/10">
                             {modalArticle.imageUrl ? (
                               <Image
                                 src={modalArticle.imageUrl}
@@ -5641,7 +5702,7 @@ export default function AdminConsole({
                                 className="object-cover"
                               />
                             ) : (
-                              <div className="w-full h-full flex items-center justify-center text-xs text-zinc-600 font-mono">
+                              <div className="w-full h-full flex items-center justify-center text-xs text-slate-600 font-mono">
                                 No Banner
                               </div>
                             )}
@@ -5650,17 +5711,17 @@ export default function AdminConsole({
 
                         <div className="sm:col-span-8 space-y-3">
                           <div>
-                            <label className="block text-xs font-medium text-zinc-400 mb-1.5">Banner Image URL</label>
+                            <label className="block text-xs font-medium text-slate-400 mb-1.5">Banner Image URL</label>
                             <input
                               type="text"
                               value={modalArticle.imageUrl || ""}
                               onChange={(e) => updateModalArticle("imageUrl", e.target.value)}
                               placeholder="/images/industry/ubisoft.jpg"
-                              className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs font-mono placeholder-zinc-600 focus:outline-none focus:border-zinc-500 transition"
+                              className="w-full px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 text-white text-xs font-mono placeholder-slate-600 focus:outline-none focus:border-slate-500 transition"
                             />
                           </div>
 
-                          <div>
+                          <div className="flex flex-wrap items-center gap-2">
                             <input
                               ref={modalArticleFileInputRef}
                               type="file"
@@ -5670,17 +5731,28 @@ export default function AdminConsole({
                             />
                             <button
                               type="button"
+                              onClick={() =>
+                                openMediaPicker("Analysis Banner Image", (url) =>
+                                  updateModalArticle("imageUrl", url)
+                                )
+                              }
+                              className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition cursor-pointer flex items-center gap-1.5"
+                            >
+                              <span>Choose from Media Library</span>
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => modalArticleFileInputRef.current?.click()}
                               disabled={isUploading}
-                              className="px-3.5 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium border border-white/10 transition cursor-pointer flex items-center gap-1.5"
+                              className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium border border-white/10 transition cursor-pointer flex items-center gap-1.5"
                             >
-                              <svg className="w-3.5 h-3.5 text-zinc-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
                               </svg>
                               <span>{isUploading ? "Uploading..." : "Upload banner image"}</span>
                             </button>
-                            <p className="text-[11px] text-zinc-400 mt-2">
-                              Recommended size: <span className="text-zinc-200 font-mono">1200 &times; 675 px</span> (16:9 widescreen, JPG/PNG/WebP).
+                            <p className="text-[11px] text-slate-400 mt-2">
+                              Recommended size: <span className="text-slate-200 font-mono">1200 &times; 675 px</span> (16:9 widescreen, JPG/PNG/WebP).
                             </p>
                           </div>
                         </div>
@@ -5688,25 +5760,25 @@ export default function AdminConsole({
                     </div>
 
                     {/* HTML Report Content */}
-                    <div className="p-5 rounded-xl bg-[#111114] border border-white/10 space-y-4">
+                    <div className="p-5 rounded-xl bg-[#0e131f] border border-white/10 space-y-4">
                       <div className="flex items-center justify-between">
                         <div>
-                          <h4 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
+                          <h4 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
                             In-Depth Report Content (HTML)
                           </h4>
-                          <p className="text-[11px] text-zinc-500">
+                          <p className="text-[11px] text-slate-500">
                             Write HTML content rendered on the industry report page.
                           </p>
                         </div>
 
-                        <div className="flex items-center gap-1 p-1 bg-[#09090b] rounded-lg border border-white/5">
+                        <div className="flex items-center gap-1 p-1 bg-[#080b11] rounded-lg border border-white/5">
                           <button
                             type="button"
                             onClick={() => setModalArticleMarkdownTab("write")}
                             className={`px-3 py-1 rounded text-xs font-medium transition cursor-pointer ${
                               modalArticleMarkdownTab === "write"
-                                ? "bg-zinc-800 text-white"
-                                : "text-zinc-400 hover:text-white"
+                                ? "bg-slate-800 text-white"
+                                : "text-slate-400 hover:text-white"
                             }`}
                           >
                             HTML Code
@@ -5716,8 +5788,8 @@ export default function AdminConsole({
                             onClick={() => setModalArticleMarkdownTab("preview")}
                             className={`px-3 py-1 rounded text-xs font-medium transition cursor-pointer ${
                               modalArticleMarkdownTab === "preview"
-                                ? "bg-zinc-800 text-white"
-                                : "text-zinc-400 hover:text-white"
+                                ? "bg-slate-800 text-white"
+                                : "text-slate-400 hover:text-white"
                             }`}
                           >
                             Live preview
@@ -5728,14 +5800,14 @@ export default function AdminConsole({
                       {modalArticleMarkdownTab === "write" ? (
                         <div className="space-y-2">
                           {/* HTML formatting toolbar */}
-                          <div className="flex flex-wrap items-center gap-1 p-1.5 rounded-lg bg-[#09090b] border border-white/5 text-xs text-zinc-400">
-                            <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500 mr-1 select-none">
+                          <div className="flex flex-wrap items-center gap-1 p-1.5 rounded-lg bg-[#080b11] border border-white/5 text-xs text-slate-400">
+                            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 mr-1 select-none">
                               HTML:
                             </span>
                             <button
                               type="button"
                               onClick={() => insertModalArticleMarkdown("<h2>", "</h2>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition cursor-pointer"
                               title="Heading 2"
                             >
                               &lt;h2&gt;
@@ -5743,7 +5815,7 @@ export default function AdminConsole({
                             <button
                               type="button"
                               onClick={() => insertModalArticleMarkdown("<h3>", "</h3>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition cursor-pointer"
                               title="Heading 3"
                             >
                               &lt;h3&gt;
@@ -5751,16 +5823,16 @@ export default function AdminConsole({
                             <button
                               type="button"
                               onClick={() => insertModalArticleMarkdown("<p>", "</p>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition cursor-pointer"
                               title="Paragraph"
                             >
                               &lt;p&gt;
                             </button>
-                            <span className="text-zinc-700">|</span>
+                            <span className="text-slate-700">|</span>
                             <button
                               type="button"
                               onClick={() => insertModalArticleMarkdown("<strong>", "</strong>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition font-bold cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition font-bold cursor-pointer"
                               title="Bold"
                             >
                               B
@@ -5768,7 +5840,7 @@ export default function AdminConsole({
                             <button
                               type="button"
                               onClick={() => insertModalArticleMarkdown("<em>", "</em>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition italic cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition italic cursor-pointer"
                               title="Italic"
                             >
                               I
@@ -5776,16 +5848,16 @@ export default function AdminConsole({
                             <button
                               type="button"
                               onClick={() => insertModalArticleMarkdown("<blockquote>\n  <p>", "</p>\n</blockquote>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition cursor-pointer"
                               title="Blockquote"
                             >
                               &ldquo; Quote
                             </button>
-                            <span className="text-zinc-700">|</span>
+                            <span className="text-slate-700">|</span>
                             <button
                               type="button"
                               onClick={() => insertModalArticleMarkdown("<ul>\n  <li>", "</li>\n</ul>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition cursor-pointer"
                               title="Bullet List"
                             >
                               &bull; List
@@ -5793,7 +5865,7 @@ export default function AdminConsole({
                             <button
                               type="button"
                               onClick={() => insertModalArticleMarkdown('<a href="https://" target="_blank" rel="noreferrer">', "</a>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition cursor-pointer"
                               title="Link"
                             >
                               Link
@@ -5801,7 +5873,7 @@ export default function AdminConsole({
                             <button
                               type="button"
                               onClick={() => insertModalArticleMarkdown("<pre><code>", "</code></pre>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition font-mono cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition font-mono cursor-pointer"
                               title="Code Block"
                             >
                               &lt;/&gt;
@@ -5814,12 +5886,12 @@ export default function AdminConsole({
                             value={modalArticle.content || ""}
                             onChange={(e) => updateModalArticle("content", e.target.value)}
                             placeholder="<h2>Executive Overview</h2>&#10;<p>Write your industry analysis in HTML here...</p>"
-                            className="w-full px-3.5 py-3 rounded-lg bg-[#09090b] border border-white/10 text-white font-mono text-xs leading-relaxed placeholder-zinc-600 focus:outline-none focus:border-zinc-500 transition"
+                            className="w-full px-3.5 py-3 rounded-lg bg-[#080b11] border border-white/10 text-white font-mono text-xs leading-relaxed placeholder-slate-600 focus:outline-none focus:border-slate-500 transition"
                           />
                         </div>
                       ) : (
                         <div
-                          className="p-5 rounded-lg bg-[#09090b] border border-white/5 min-h-[300px] max-h-[460px] overflow-y-auto text-xs leading-relaxed text-zinc-300 prose prose-invert prose-zinc max-w-none story-content"
+                          className="p-5 rounded-lg bg-[#080b11] border border-white/5 min-h-[300px] max-h-[460px] overflow-y-auto text-xs leading-relaxed text-slate-300 prose prose-invert prose-blue max-w-none story-content"
                           dangerouslySetInnerHTML={{ __html: renderedModalArticleMarkdown }}
                         />
                       )}
@@ -5827,13 +5899,13 @@ export default function AdminConsole({
                   </div>
 
                   {/* Modal Sticky Footer */}
-                  <div className="p-4 sm:p-5 border-t border-white/10 flex items-center justify-between bg-[#141417]/95 backdrop-blur-sm sticky top-0 z-20">
+                  <div className="p-4 sm:p-5 border-t border-white/10 flex items-center justify-between bg-[#0e1322]/95 backdrop-blur-sm sticky top-0 z-20">
                     <div className="flex items-center gap-3">
                       {modalArticle.slug && (
                         <Link
                           href={`/analysis/${modalArticle.slug}`}
                           target="_blank"
-                          className="text-xs text-zinc-400 hover:text-white transition flex items-center gap-1"
+                          className="text-xs text-slate-400 hover:text-white transition flex items-center gap-1"
                         >
                           <span>Preview live page</span>
                           <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -5846,7 +5918,7 @@ export default function AdminConsole({
                         <button
                           type="button"
                           onClick={() => handleDeleteArticleWithConfirm(modalArticleIdx)}
-                          className="text-xs text-zinc-400 hover:text-red-400 transition cursor-pointer"
+                          className="text-xs text-slate-400 hover:text-red-400 transition cursor-pointer"
                         >
                           Delete report
                         </button>
@@ -5857,7 +5929,7 @@ export default function AdminConsole({
                       <button
                         type="button"
                         onClick={closeArticleModal}
-                        className="px-4 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white text-xs font-medium transition cursor-pointer"
+                        className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-medium transition cursor-pointer"
                       >
                         Cancel
                       </button>
@@ -5866,7 +5938,7 @@ export default function AdminConsole({
                         type="button"
                         onClick={handleSaveModalArticle}
                         disabled={isSavingArticles}
-                        className="px-5 py-2 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 font-semibold text-xs tracking-wide transition  disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
+                        className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-950/40 font-semibold text-xs tracking-wide transition  disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
                       >
                         {isSavingArticles ? (
                           <>
@@ -5891,29 +5963,29 @@ export default function AdminConsole({
         {activeSubView === "items" && activeSection === "hardware" && (
           <div className="space-y-5">
             {/* Top Breadcrumb */}
-            <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs text-gray-400">
+            <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs text-slate-400">
               <Link href="/admin" className="hover:text-white transition flex items-center gap-1.5">
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
                 </svg>
                 <span>Admin</span>
               </Link>
-              <span className="text-gray-600">&gt;</span>
+              <span className="text-slate-600">&gt;</span>
               <span>Content</span>
-              <span className="text-gray-600">&gt;</span>
+              <span className="text-slate-600">&gt;</span>
               <span className="text-white font-semibold">Hardware &amp; Gear</span>
             </nav>
 
             {/* Card 1 — Header Card */}
-            <div className="bg-[#121214] rounded-xl border border-[#29292D] shadow-xs p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] shadow-xs p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
               <div>
                 <div className="flex flex-wrap items-center gap-2.5">
                   <h1 className="text-xl font-bold text-white tracking-tight">Hardware &amp; Gear</h1>
-                  <span className="bg-[#27272A] text-gray-200 border border-[#3F3F46] rounded-full px-2.5 py-0.5 text-xs font-bold tabular-nums">
+                  <span className="bg-blue-500/10 text-blue-300 border border-blue-500/25 rounded-full px-2.5 py-0.5 text-xs font-bold tabular-nums">
                     {hardware.length}
                   </span>
                 </div>
-                <p className="text-xs text-gray-400 mt-1">
+                <p className="text-xs text-slate-400 mt-1">
                   Manage gaming hardware breakdowns, benchmarks, specs, and detailed architecture reviews.
                 </p>
               </div>
@@ -5923,7 +5995,7 @@ export default function AdminConsole({
                   type="button"
                   onClick={handleSaveHardware}
                   disabled={isSavingHardware}
-                  className="px-4 py-2 rounded-lg bg-[#27272A] hover:bg-[#3F3F46] text-white text-xs font-medium border border-[#3F3F46] transition cursor-pointer flex items-center gap-1.5 disabled:opacity-40 disabled:pointer-events-none"
+                  className="px-4 py-2 rounded-lg bg-[#161e30] hover:bg-[#253349] text-white text-xs font-medium border border-[#253349] transition cursor-pointer flex items-center gap-1.5 disabled:opacity-40 disabled:pointer-events-none"
                 >
                   {isSavingHardware ? (
                     <>
@@ -5938,7 +6010,7 @@ export default function AdminConsole({
                 <button
                   type="button"
                   onClick={openAddHardwareModal}
-                  className="px-4 py-2 rounded-lg bg-[#F4F4F5] hover:bg-gray-200 text-[#18181B] text-xs font-semibold transition cursor-pointer flex items-center gap-1.5"
+                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-950/40 text-xs font-semibold transition cursor-pointer flex items-center gap-1.5"
                 >
                   <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
@@ -5949,7 +6021,7 @@ export default function AdminConsole({
             </div>
 
             {/* Card 2 — Status / Category Filter Strip */}
-            <div className="bg-[#121214] rounded-xl border border-[#29292D] p-3">
+            <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] p-3">
               <div className="flex items-center gap-2 overflow-x-auto">
                 {[
                   { key: "all", label: "All", count: hardware.length },
@@ -5986,14 +6058,14 @@ export default function AdminConsole({
                       }}
                       className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer flex items-center gap-2 whitespace-nowrap ${
                         isActiveTab
-                          ? "bg-[#27272A] text-white border border-[#3F3F46] font-semibold"
-                          : "bg-transparent text-gray-400 hover:bg-[#1C1C1F] border border-transparent"
+                          ? "bg-blue-600/15 text-blue-400 border border-blue-500/40 font-semibold"
+                          : "bg-transparent text-slate-400 hover:bg-[#141b2b] border border-transparent"
                       }`}
                     >
                       <span>{tab.label}</span>
                       <span
                         className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
-                          isActiveTab ? "bg-[#3F3F46] text-white" : "bg-[#18181B] text-gray-400"
+                          isActiveTab ? "bg-[#253349] text-white" : "bg-[#111827] text-slate-400"
                         }`}
                       >
                         {tab.count}
@@ -6005,7 +6077,7 @@ export default function AdminConsole({
             </div>
 
             {/* Card 3 — Search & Export Toolbar */}
-            <div className="bg-[#121214] rounded-xl border border-[#29292D] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1 max-w-xl">
                 <select
                   value={hardwareSearchColumn}
@@ -6014,7 +6086,7 @@ export default function AdminConsole({
                     setHardwarePage(1);
                   }}
                   aria-label="Select search column"
-                  className="bg-[#18181B] border border-[#29292D] rounded-lg px-3 py-2 text-xs text-gray-200 focus:outline-none focus:border-[#52525B] transition cursor-pointer"
+                  className="bg-[#111827] border border-[#1e293b] rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-[#3b82f6] transition cursor-pointer"
                 >
                   <option value="all">Select Search Column...</option>
                   <option value="title">Title</option>
@@ -6024,7 +6096,7 @@ export default function AdminConsole({
 
                 <div className="relative flex-1">
                   <svg
-                    className="w-3.5 h-3.5 text-gray-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
                     fill="none"
                     stroke="currentColor"
                     viewBox="0 0 24 24"
@@ -6043,7 +6115,7 @@ export default function AdminConsole({
                         ? "Search hardware by title, category, or specs..."
                         : `Search by ${hardwareSearchColumn}...`
                     }
-                    className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#18181B] border border-[#29292D] text-gray-100 text-xs placeholder:text-gray-500 focus:outline-none focus:border-[#52525B] transition"
+                    className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#111827] border border-[#1e293b] text-slate-100 text-xs placeholder:text-slate-500 focus:outline-none focus:border-[#3b82f6] transition"
                   />
                 </div>
               </div>
@@ -6051,7 +6123,7 @@ export default function AdminConsole({
               <button
                 type="button"
                 onClick={handleExportHardwareCsv}
-                className="rounded-lg border border-[#3F3F46] bg-[#27272A] text-white hover:bg-[#3F3F46] px-3.5 py-2 text-xs font-medium transition cursor-pointer flex items-center justify-center gap-2 flex-shrink-0"
+                className="rounded-lg border border-[#253349] bg-[#161e30] text-white hover:bg-[#253349] px-3.5 py-2 text-xs font-medium transition cursor-pointer flex items-center justify-center gap-2 flex-shrink-0"
               >
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
@@ -6062,13 +6134,13 @@ export default function AdminConsole({
 
             {/* Card 4 — Data Table Card */}
             {isLoadingHardware ? (
-              <div className="bg-[#121214] rounded-xl border border-[#29292D] py-24 text-center text-xs text-gray-400">
+              <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] py-24 text-center text-xs text-slate-400">
                 Loading hardware catalog...
               </div>
             ) : filteredHardware.length === 0 ? (
-              <div className="bg-[#121214] rounded-xl border border-[#29292D] p-12 text-center">
-                <p className="text-sm text-gray-200 font-semibold">No hardware items found</p>
-                <p className="text-xs text-gray-400 mt-1">
+              <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] p-12 text-center">
+                <p className="text-sm text-slate-200 font-semibold">No hardware items found</p>
+                <p className="text-xs text-slate-400 mt-1">
                   {hardwareSearchQuery
                     ? `No hardware matches "${hardwareSearchQuery}". Try another search.`
                     : "No hardware in this filter category."}
@@ -6078,7 +6150,7 @@ export default function AdminConsole({
                     <button
                       type="button"
                       onClick={() => setHardwareSearchQuery("")}
-                      className="px-3 py-1.5 rounded-lg bg-[#27272A] border border-[#3F3F46] text-white text-xs hover:bg-[#3F3F46] cursor-pointer"
+                      className="px-3 py-1.5 rounded-lg bg-[#161e30] border border-[#253349] text-white text-xs hover:bg-[#253349] cursor-pointer"
                     >
                       Clear search
                     </button>
@@ -6086,15 +6158,15 @@ export default function AdminConsole({
                   <button
                     type="button"
                     onClick={openAddHardwareModal}
-                    className="px-3.5 py-1.5 rounded-lg bg-[#F4F4F5] text-[#18181B] text-xs font-semibold hover:bg-gray-200 cursor-pointer"
+                    className="px-3.5 py-1.5 rounded-lg bg-blue-600 text-white shadow-sm shadow-blue-950/40 text-xs font-semibold hover:bg-slate-200 cursor-pointer"
                   >
                     + Add hardware item
                   </button>
                 </div>
               </div>
             ) : (
-              <div className="bg-[#121214] rounded-xl border border-[#29292D]">
-                <div className="hidden md:grid md:grid-cols-12 gap-4 px-5 py-3 bg-[#18181B] border-b border-[#29292D] rounded-t-xl text-[11px] font-bold text-gray-400 tracking-wider uppercase">
+              <div className="bg-[#0e131f] rounded-xl border border-[#1e293b]">
+                <div className="hidden md:grid md:grid-cols-12 gap-4 px-5 py-3 bg-[#111827] border-b border-[#1e293b] rounded-t-xl text-[11px] font-bold text-slate-400 tracking-wider uppercase">
                   <div className="col-span-5">Hardware</div>
                   <div className="col-span-2">Category</div>
                   <div className="col-span-2">Specs &amp; Rating</div>
@@ -6103,7 +6175,7 @@ export default function AdminConsole({
                   <div className="col-span-1 text-right">Actions</div>
                 </div>
 
-                <div className="divide-y divide-[#242427]">
+                <div className="divide-y divide-[#1e293b]">
                   {paginatedHardware.map((item, pageIdx) => {
                     const originalIdx = hardware.findIndex((h) => h.id === item.id);
                     const rowKey = item.id || String(originalIdx);
@@ -6113,13 +6185,13 @@ export default function AdminConsole({
                     return (
                       <div
                         key={rowKey}
-                        className="px-5 py-4 grid grid-cols-1 md:grid-cols-12 items-center gap-4 hover:bg-[#1C1C1F] transition-colors"
+                        className="px-5 py-4 grid grid-cols-1 md:grid-cols-12 items-center gap-4 hover:bg-[#141b2b] transition-colors"
                       >
                         {/* Hardware Info */}
                         <div className="md:col-span-5 flex items-center gap-3.5 min-w-0">
                           <div
                             onClick={() => openEditHardwareModal(originalIdx)}
-                            className="relative w-14 h-10 rounded-lg overflow-hidden bg-[#18181B] border border-[#29292D] flex-shrink-0 cursor-pointer group"
+                            className="relative w-14 h-10 rounded-lg overflow-hidden bg-[#111827] border border-[#1e293b] flex-shrink-0 cursor-pointer group"
                             title="Click to edit hardware"
                           >
                             {item.imageUrl ? (
@@ -6131,7 +6203,7 @@ export default function AdminConsole({
                                 className="object-cover object-center group-hover:scale-105 transition-transform duration-200"
                               />
                             ) : (
-                              <div className="w-full h-full flex items-center justify-center text-[10px] text-gray-500 font-mono">
+                              <div className="w-full h-full flex items-center justify-center text-[10px] text-slate-500 font-mono">
                                 HW
                               </div>
                             )}
@@ -6139,18 +6211,18 @@ export default function AdminConsole({
 
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2">
-                              <span className="font-mono text-[10px] text-gray-500">
+                              <span className="font-mono text-[10px] text-slate-500">
                                 #{String(originalIdx + 1).padStart(2, "0")}
                               </span>
                               <h3
                                 onClick={() => openEditHardwareModal(originalIdx)}
-                                className="text-sm font-bold text-gray-100 hover:text-white transition cursor-pointer truncate"
+                                className="text-sm font-bold text-slate-100 hover:text-white transition cursor-pointer truncate"
                                 title={item.title}
                               >
                                 {item.title || "Untitled Hardware"}
                               </h3>
                             </div>
-                            <p className="text-[11px] font-mono text-gray-400 truncate mt-0.5">
+                            <p className="text-[11px] font-mono text-slate-400 truncate mt-0.5">
                               /hardware/{item.slug}
                             </p>
                           </div>
@@ -6158,7 +6230,7 @@ export default function AdminConsole({
 
                         {/* Category */}
                         <div className="md:col-span-2 flex items-center">
-                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#27272A] text-gray-300 border border-[#3F3F46] truncate">
+                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#161e30] text-slate-300 border border-[#253349] truncate">
                             {item.category || "Hardware"}
                           </span>
                         </div>
@@ -6166,17 +6238,17 @@ export default function AdminConsole({
                         {/* Specs & Rating */}
                         <div className="md:col-span-2 flex flex-wrap items-center gap-1.5">
                           {item.specsBadge && (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-[#18181B] text-gray-300 border border-[#3F3F46] truncate max-w-[130px]">
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-[#111827] text-slate-300 border border-[#253349] truncate max-w-[130px]">
                               {item.specsBadge}
                             </span>
                           )}
                           {item.rating && (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#27272A] text-gray-200 border border-[#3F3F46] tabular-nums">
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-500/10 text-blue-300 border border-blue-500/25 tabular-nums">
                               ★ {item.rating}
                             </span>
                           )}
                           {!item.specsBadge && !item.rating && (
-                            <span className="text-xs text-gray-500">&mdash;</span>
+                            <span className="text-xs text-slate-500">&mdash;</span>
                           )}
                         </div>
 
@@ -6192,8 +6264,8 @@ export default function AdminConsole({
                             title={item.isFeatured ? "Unfeature hardware" : "Mark featured"}
                             className={`w-6 h-6 rounded-md flex items-center justify-center transition cursor-pointer ${
                               item.isFeatured
-                                ? "bg-[#F4F4F5] text-[#18181B]"
-                                : "bg-[#18181B] border border-[#3F3F46] text-gray-500 hover:border-[#52525B]"
+                                ? "bg-blue-600 text-white shadow-sm shadow-blue-950/40"
+                                : "bg-[#111827] border border-[#253349] text-slate-500 hover:border-[#3b82f6]"
                             }`}
                           >
                             <svg className="w-3.5 h-3.5" fill={item.isFeatured ? "currentColor" : "none"} stroke="currentColor" viewBox="0 0 24 24">
@@ -6203,9 +6275,9 @@ export default function AdminConsole({
                         </div>
 
                         {/* Published */}
-                        <div className="md:col-span-1 text-xs text-gray-400 tabular-nums">
+                        <div className="md:col-span-1 text-xs text-slate-400 tabular-nums">
                           <div className="truncate">{item.date || "May 2026"}</div>
-                          <div className="text-[11px] text-gray-500 truncate">{item.readTime || "5 min"}</div>
+                          <div className="text-[11px] text-slate-500 truncate">{item.readTime || "5 min"}</div>
                         </div>
 
                         {/* Actions (3-dot icon menu) */}
@@ -6218,7 +6290,7 @@ export default function AdminConsole({
                             }}
                             aria-label="Hardware actions"
                             title="Actions"
-                            className="w-8 h-8 rounded-lg bg-[#18181B] text-gray-300 hover:bg-[#27272A] hover:text-white border border-[#29292D] flex items-center justify-center transition cursor-pointer"
+                            className="w-8 h-8 rounded-lg bg-[#111827] text-slate-300 hover:bg-[#161e30] hover:text-white border border-[#1e293b] flex items-center justify-center transition cursor-pointer"
                           >
                             <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
                               <circle cx="12" cy="5" r="1.75" />
@@ -6232,7 +6304,7 @@ export default function AdminConsole({
                               onClick={(e) => e.stopPropagation()}
                               className={`absolute right-0 ${
                                 openUpward ? "bottom-10" : "top-10"
-                              } z-40 w-48 rounded-xl bg-[#18181B] border border-[#3F3F46] py-1.5 shadow-xl`}
+                              } z-40 w-48 rounded-xl bg-[#111827] border border-[#253349] py-1.5 shadow-xl`}
                             >
                               <button
                                 type="button"
@@ -6240,9 +6312,9 @@ export default function AdminConsole({
                                   setOpenMenuKey(null);
                                   openEditHardwareModal(originalIdx);
                                 }}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
                                 </svg>
                                 <span>Edit hardware</span>
@@ -6252,9 +6324,9 @@ export default function AdminConsole({
                                 href={`/hardware/${item.slug}`}
                                 target="_blank"
                                 onClick={() => setOpenMenuKey(null)}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white flex items-center gap-2.5 transition"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white flex items-center gap-2.5 transition"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
                                 </svg>
                                 <span>View live</span>
@@ -6267,9 +6339,9 @@ export default function AdminConsole({
                                   setOpenMenuKey(null);
                                   handleMoveHardware(originalIdx, "up");
                                 }}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white disabled:opacity-40 disabled:pointer-events-none flex items-center gap-2.5 transition cursor-pointer"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white disabled:opacity-40 disabled:pointer-events-none flex items-center gap-2.5 transition cursor-pointer"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 15l7-7 7 7" />
                                 </svg>
                                 <span>Move up</span>
@@ -6282,15 +6354,15 @@ export default function AdminConsole({
                                   setOpenMenuKey(null);
                                   handleMoveHardware(originalIdx, "down");
                                 }}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white disabled:opacity-40 disabled:pointer-events-none flex items-center gap-2.5 transition cursor-pointer"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white disabled:opacity-40 disabled:pointer-events-none flex items-center gap-2.5 transition cursor-pointer"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
                                 </svg>
                                 <span>Move down</span>
                               </button>
 
-                              <div className="my-1 border-t border-[#29292D]" />
+                              <div className="my-1 border-t border-[#1e293b]" />
 
                               <button
                                 type="button"
@@ -6298,9 +6370,9 @@ export default function AdminConsole({
                                   setOpenMenuKey(null);
                                   handleDeleteHardwareWithConfirm(originalIdx);
                                 }}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-300 hover:bg-[#27272A] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-300 hover:bg-[#161e30] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                                 </svg>
                                 <span>Delete item</span>
@@ -6325,18 +6397,18 @@ export default function AdminConsole({
                   if (e.target === e.currentTarget) closeHardwareModal();
                 }}
               >
-                <div className="relative w-full max-w-4xl max-h-[92vh] flex flex-col bg-[#111114] border border-white/10 rounded-2xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+                <div className="relative w-full max-w-4xl max-h-[92vh] flex flex-col bg-[#0e131f] border border-white/10 rounded-2xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
                   {/* Modal Sticky Header */}
-                  <div className="p-4 sm:p-5 border-b border-white/10 flex items-center justify-between bg-[#141417]/95 backdrop-blur-sm sticky top-0 z-20">
+                  <div className="p-4 sm:p-5 border-b border-white/10 flex items-center justify-between bg-[#0e1322]/95 backdrop-blur-sm sticky top-0 z-20">
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-7 h-7 rounded-lg bg-zinc-800 border border-zinc-700 flex items-center justify-center text-zinc-300 font-bold text-xs flex-shrink-0">
+                      <div className="w-7 h-7 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center text-slate-300 font-bold text-xs flex-shrink-0">
                         #{modalHardwareIdx !== null ? String(modalHardwareIdx + 1).padStart(2, "0") : "+"}
                       </div>
                       <div className="min-w-0">
                         <h3 className="text-sm sm:text-base font-bold text-white tracking-tight truncate">
                           {modalHardwareIdx === null ? "Add new hardware breakdown" : "Edit hardware item"}
                         </h3>
-                        <p className="text-xs text-zinc-400 truncate">
+                        <p className="text-xs text-slate-400 truncate">
                           {modalHardware.title || "Untitled"} &bull; /hardware/{modalHardware.slug}
                         </p>
                       </div>
@@ -6345,7 +6417,7 @@ export default function AdminConsole({
                     <button
                       type="button"
                       onClick={closeHardwareModal}
-                      className="w-8 h-8 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/10 transition cursor-pointer text-lg leading-none"
+                      className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/10 transition cursor-pointer text-lg leading-none"
                     >
                       &times;
                     </button>
@@ -6354,33 +6426,33 @@ export default function AdminConsole({
                   {/* Modal Scrollable Body */}
                   <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
                     {/* Primary Info Box */}
-                    <div className="p-5 rounded-xl bg-[#111114] border border-white/10 space-y-4">
-                      <h4 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
+                    <div className="p-5 rounded-xl bg-[#0e131f] border border-white/10 space-y-4">
+                      <h4 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
                         Hardware Specifications & Placement
                       </h4>
 
                       <div>
-                        <label className="block text-xs font-medium text-zinc-400 mb-1.5">Hardware Title</label>
+                        <label className="block text-xs font-medium text-slate-400 mb-1.5">Hardware Title</label>
                         <input
                           type="text"
                           value={modalHardware.title || ""}
                           onChange={(e) => updateModalHardware("title", e.target.value)}
                           placeholder="e.g. GeForce RTX 5090 Blackwell Architectural Breakdown"
-                          className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs placeholder-zinc-600 focus:outline-none focus:border-zinc-500 transition"
+                          className="w-full px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 text-white text-xs placeholder-slate-600 focus:outline-none focus:border-slate-500 transition"
                         />
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                           <div className="flex items-center justify-between mb-1.5">
-                            <label className="block text-xs font-medium text-zinc-400">Category</label>
+                            <label className="block text-xs font-medium text-slate-400">Category</label>
                             <button
                               type="button"
                               onClick={() => {
                                 closeHardwareModal();
                                 navigateToSection("hardware", "categories");
                               }}
-                              className="text-[11px] text-zinc-400 hover:text-white transition cursor-pointer"
+                              className="text-[11px] text-slate-400 hover:text-white transition cursor-pointer"
                             >
                               + Manage
                             </button>
@@ -6388,7 +6460,7 @@ export default function AdminConsole({
                           <select
                             value={modalHardware.category || "GPUs & CPUs"}
                             onChange={(e) => updateModalHardware("category", e.target.value as HardwareItem["category"])}
-                            className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs focus:outline-none focus:border-zinc-500 transition cursor-pointer"
+                            className="w-full px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 text-white text-xs focus:outline-none focus:border-slate-500 transition cursor-pointer"
                           >
                             {getSectionCategories("hardware").map((cat) => (
                               <option key={cat.id} value={cat.name}>
@@ -6403,44 +6475,44 @@ export default function AdminConsole({
                         </div>
 
                         <div>
-                          <label className="block text-xs font-medium text-zinc-400 mb-1.5">Key Specs Badge</label>
+                          <label className="block text-xs font-medium text-slate-400 mb-1.5">Key Specs Badge</label>
                           <input
                             type="text"
                             value={modalHardware.specsBadge || ""}
                             onChange={(e) => updateModalHardware("specsBadge", e.target.value)}
                             placeholder="e.g. RTX 5090 • 32GB GDDR7 • 600W TGP"
-                            className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs placeholder-zinc-600 focus:outline-none focus:border-zinc-500 transition"
+                            className="w-full px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 text-white text-xs placeholder-slate-600 focus:outline-none focus:border-slate-500 transition"
                           />
                         </div>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                         <div>
-                          <label className="block text-xs font-medium text-zinc-400 mb-1.5">Rating / Score</label>
+                          <label className="block text-xs font-medium text-slate-400 mb-1.5">Rating / Score</label>
                           <input
                             type="text"
                             value={modalHardware.rating || ""}
                             onChange={(e) => updateModalHardware("rating", e.target.value)}
                             placeholder="e.g. 9.8 / 10"
-                            className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs placeholder-zinc-600 focus:outline-none focus:border-zinc-500 transition"
+                            className="w-full px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 text-white text-xs placeholder-slate-600 focus:outline-none focus:border-slate-500 transition"
                           />
                         </div>
 
                         <div>
-                          <label className="block text-xs font-medium text-zinc-400 mb-1.5">Publish Date</label>
+                          <label className="block text-xs font-medium text-slate-400 mb-1.5">Publish Date</label>
                           <input
                             type="date"
                             value={toDateInputValue(modalHardware.date)}
                             onChange={(e) =>
                               updateModalHardware("date", e.target.value ? formatFromDateInput(e.target.value) : "")
                             }
-                            className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs [color-scheme:dark] focus:outline-none focus:border-zinc-500 transition"
+                            className="w-full px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 text-white text-xs [color-scheme:dark] focus:outline-none focus:border-slate-500 transition"
                           />
                         </div>
 
                         <div>
-                          <label className="block text-xs font-medium text-zinc-400 mb-1.5">Read Time</label>
-                          <div className="flex items-center rounded-lg bg-[#09090b] border border-white/10 overflow-hidden focus-within:border-zinc-500 transition">
+                          <label className="block text-xs font-medium text-slate-400 mb-1.5">Read Time</label>
+                          <div className="flex items-center rounded-lg bg-[#080b11] border border-white/10 overflow-hidden focus-within:border-slate-500 transition">
                             <input
                               type="number"
                               min={1}
@@ -6452,7 +6524,7 @@ export default function AdminConsole({
                               }}
                               className="w-full px-3.5 py-2.5 bg-transparent text-white text-xs tabular-nums focus:outline-none"
                             />
-                            <span className="px-3 py-2.5 text-xs text-zinc-400 border-l border-white/10 bg-[#141417] whitespace-nowrap select-none">
+                            <span className="px-3 py-2.5 text-xs text-slate-400 border-l border-white/10 bg-[#0e1322] whitespace-nowrap select-none">
                               min read
                             </span>
                           </div>
@@ -6460,15 +6532,15 @@ export default function AdminConsole({
                       </div>
 
                       <div>
-                        <label className="block text-xs font-medium text-zinc-400 mb-1.5">URL Slug</label>
-                        <div className="flex items-center rounded-lg bg-[#09090b] border border-white/10 overflow-hidden focus-within:border-zinc-500 transition">
-                          <span className="px-3 text-xs text-zinc-500 font-mono select-none">/hardware/</span>
+                        <label className="block text-xs font-medium text-slate-400 mb-1.5">URL Slug</label>
+                        <div className="flex items-center rounded-lg bg-[#080b11] border border-white/10 overflow-hidden focus-within:border-slate-500 transition">
+                          <span className="px-3 text-xs text-slate-500 font-mono select-none">/hardware/</span>
                           <input
                             type="text"
                             value={modalHardware.slug || ""}
                             onChange={(e) => handleModalHardwareSlugChange(e.target.value)}
                             placeholder="geforce-rtx-5090-blackwell-breakdown"
-                            className="w-full py-2.5 pr-3 bg-transparent text-white font-mono text-xs placeholder-zinc-600 focus:outline-none"
+                            className="w-full py-2.5 pr-3 bg-transparent text-white font-mono text-xs placeholder-slate-600 focus:outline-none"
                           />
                         </div>
                       </div>
@@ -6479,35 +6551,35 @@ export default function AdminConsole({
                             type="checkbox"
                             checked={Boolean(modalHardware.isFeatured)}
                             onChange={(e) => updateModalHardware("isFeatured", e.target.checked)}
-                            className="w-4 h-4 rounded bg-zinc-900 border-white/20 text-zinc-300 focus:ring-0 focus:ring-offset-0 cursor-pointer"
+                            className="w-4 h-4 rounded bg-slate-900 border-white/20 text-slate-300 focus:ring-0 focus:ring-offset-0 cursor-pointer"
                           />
-                          <span className="text-xs text-zinc-300 font-medium">
+                          <span className="text-xs text-slate-300 font-medium">
                             Feature this item as the primary showcase on the landing page
                           </span>
                         </label>
                       </div>
 
                       <div>
-                        <label className="block text-xs font-medium text-zinc-400 mb-1.5">Hardware Summary</label>
+                        <label className="block text-xs font-medium text-slate-400 mb-1.5">Hardware Summary</label>
                         <textarea
                           rows={2}
                           value={modalHardware.description || ""}
                           onChange={(e) => updateModalHardware("description", e.target.value)}
                           placeholder="Brief technical summary and benchmark verdict..."
-                          className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs placeholder-zinc-600 focus:outline-none focus:border-zinc-500 transition"
+                          className="w-full px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 text-white text-xs placeholder-slate-600 focus:outline-none focus:border-slate-500 transition"
                         />
                       </div>
                     </div>
 
                     {/* Hardware Photography / Artwork */}
-                    <div className="p-5 rounded-xl bg-[#111114] border border-white/10 space-y-4">
-                      <h4 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
+                    <div className="p-5 rounded-xl bg-[#0e131f] border border-white/10 space-y-4">
+                      <h4 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
                         Hardware Photography / Banner Artwork
                       </h4>
 
                       <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 items-start">
                         <div className="sm:col-span-4">
-                          <div className="relative aspect-[16/9] rounded-lg overflow-hidden bg-zinc-900 border border-white/10">
+                          <div className="relative aspect-[16/9] rounded-lg overflow-hidden bg-slate-900 border border-white/10">
                             {modalHardware.imageUrl ? (
                               <Image
                                 src={modalHardware.imageUrl}
@@ -6517,7 +6589,7 @@ export default function AdminConsole({
                                 className="object-cover"
                               />
                             ) : (
-                              <div className="w-full h-full flex items-center justify-center text-xs text-zinc-600 font-mono">
+                              <div className="w-full h-full flex items-center justify-center text-xs text-slate-600 font-mono">
                                 No Image
                               </div>
                             )}
@@ -6526,17 +6598,17 @@ export default function AdminConsole({
 
                         <div className="sm:col-span-8 space-y-3">
                           <div>
-                            <label className="block text-xs font-medium text-zinc-400 mb-1.5">Hardware Image URL</label>
+                            <label className="block text-xs font-medium text-slate-400 mb-1.5">Hardware Image URL</label>
                             <input
                               type="text"
                               value={modalHardware.imageUrl || ""}
                               onChange={(e) => updateModalHardware("imageUrl", e.target.value)}
                               placeholder="/images/hardware/rtx-5090.jpg"
-                              className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/10 text-white text-xs font-mono placeholder-zinc-600 focus:outline-none focus:border-zinc-500 transition"
+                              className="w-full px-3.5 py-2.5 rounded-lg bg-[#080b11] border border-white/10 text-white text-xs font-mono placeholder-slate-600 focus:outline-none focus:border-slate-500 transition"
                             />
                           </div>
 
-                          <div>
+                          <div className="flex flex-wrap items-center gap-2">
                             <input
                               ref={modalHardwareFileInputRef}
                               type="file"
@@ -6546,17 +6618,28 @@ export default function AdminConsole({
                             />
                             <button
                               type="button"
+                              onClick={() =>
+                                openMediaPicker("Hardware Image", (url) =>
+                                  updateModalHardware("imageUrl", url)
+                                )
+                              }
+                              className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition cursor-pointer flex items-center gap-1.5"
+                            >
+                              <span>Choose from Media Library</span>
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => modalHardwareFileInputRef.current?.click()}
                               disabled={isUploading}
-                              className="px-3.5 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium border border-white/10 transition cursor-pointer flex items-center gap-1.5"
+                              className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium border border-white/10 transition cursor-pointer flex items-center gap-1.5"
                             >
-                              <svg className="w-3.5 h-3.5 text-zinc-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
                               </svg>
                               <span>{isUploading ? "Uploading..." : "Upload hardware image"}</span>
                             </button>
-                            <p className="text-[11px] text-zinc-400 mt-2">
-                              Recommended size: <span className="text-zinc-200 font-mono">1200 &times; 675 px</span> (16:9 widescreen, JPG/PNG/WebP).
+                            <p className="text-[11px] text-slate-400 mt-2">
+                              Recommended size: <span className="text-slate-200 font-mono">1200 &times; 675 px</span> (16:9 widescreen, JPG/PNG/WebP).
                             </p>
                           </div>
                         </div>
@@ -6564,25 +6647,25 @@ export default function AdminConsole({
                     </div>
 
                     {/* HTML In-Depth Technical Content */}
-                    <div className="p-5 rounded-xl bg-[#111114] border border-white/10 space-y-4">
+                    <div className="p-5 rounded-xl bg-[#0e131f] border border-white/10 space-y-4">
                       <div className="flex items-center justify-between">
                         <div>
-                          <h4 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
+                          <h4 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
                             In-Depth Technical Breakdown (HTML)
                           </h4>
-                          <p className="text-[11px] text-zinc-500">
+                          <p className="text-[11px] text-slate-500">
                             Write HTML content for benchmarks, architectural deep dives, and hardware verdicts.
                           </p>
                         </div>
 
-                        <div className="flex items-center gap-1 p-1 bg-[#09090b] rounded-lg border border-white/5">
+                        <div className="flex items-center gap-1 p-1 bg-[#080b11] rounded-lg border border-white/5">
                           <button
                             type="button"
                             onClick={() => setModalHardwareMarkdownTab("write")}
                             className={`px-3 py-1 rounded text-xs font-medium transition cursor-pointer ${
                               modalHardwareMarkdownTab === "write"
-                                ? "bg-zinc-800 text-white"
-                                : "text-zinc-400 hover:text-white"
+                                ? "bg-slate-800 text-white"
+                                : "text-slate-400 hover:text-white"
                             }`}
                           >
                             HTML Code
@@ -6592,8 +6675,8 @@ export default function AdminConsole({
                             onClick={() => setModalHardwareMarkdownTab("preview")}
                             className={`px-3 py-1 rounded text-xs font-medium transition cursor-pointer ${
                               modalHardwareMarkdownTab === "preview"
-                                ? "bg-zinc-800 text-white"
-                                : "text-zinc-400 hover:text-white"
+                                ? "bg-slate-800 text-white"
+                                : "text-slate-400 hover:text-white"
                             }`}
                           >
                             Live preview
@@ -6604,14 +6687,14 @@ export default function AdminConsole({
                       {modalHardwareMarkdownTab === "write" ? (
                         <div className="space-y-2">
                           {/* HTML formatting toolbar */}
-                          <div className="flex flex-wrap items-center gap-1 p-1.5 rounded-lg bg-[#09090b] border border-white/5 text-xs text-zinc-400">
-                            <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500 mr-1 select-none">
+                          <div className="flex flex-wrap items-center gap-1 p-1.5 rounded-lg bg-[#080b11] border border-white/5 text-xs text-slate-400">
+                            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 mr-1 select-none">
                               HTML:
                             </span>
                             <button
                               type="button"
                               onClick={() => insertModalHardwareMarkdown("<h2>", "</h2>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition cursor-pointer"
                               title="Heading 2"
                             >
                               &lt;h2&gt;
@@ -6619,7 +6702,7 @@ export default function AdminConsole({
                             <button
                               type="button"
                               onClick={() => insertModalHardwareMarkdown("<h3>", "</h3>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition cursor-pointer"
                               title="Heading 3"
                             >
                               &lt;h3&gt;
@@ -6627,16 +6710,16 @@ export default function AdminConsole({
                             <button
                               type="button"
                               onClick={() => insertModalHardwareMarkdown("<p>", "</p>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition cursor-pointer"
                               title="Paragraph"
                             >
                               &lt;p&gt;
                             </button>
-                            <span className="text-zinc-700">|</span>
+                            <span className="text-slate-700">|</span>
                             <button
                               type="button"
                               onClick={() => insertModalHardwareMarkdown("<strong>", "</strong>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition font-bold cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition font-bold cursor-pointer"
                               title="Bold"
                             >
                               B
@@ -6644,7 +6727,7 @@ export default function AdminConsole({
                             <button
                               type="button"
                               onClick={() => insertModalHardwareMarkdown("<em>", "</em>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition italic cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition italic cursor-pointer"
                               title="Italic"
                             >
                               I
@@ -6652,16 +6735,16 @@ export default function AdminConsole({
                             <button
                               type="button"
                               onClick={() => insertModalHardwareMarkdown("<blockquote>\n  <p>", "</p>\n</blockquote>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition cursor-pointer"
                               title="Blockquote"
                             >
                               &ldquo; Quote
                             </button>
-                            <span className="text-zinc-700">|</span>
+                            <span className="text-slate-700">|</span>
                             <button
                               type="button"
                               onClick={() => insertModalHardwareMarkdown("<ul>\n  <li>", "</li>\n</ul>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition cursor-pointer"
                               title="Bullet List"
                             >
                               &bull; List
@@ -6669,7 +6752,7 @@ export default function AdminConsole({
                             <button
                               type="button"
                               onClick={() => insertModalHardwareMarkdown('<a href="https://" target="_blank" rel="noreferrer">', "</a>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition cursor-pointer"
                               title="Link"
                             >
                               Link
@@ -6677,7 +6760,7 @@ export default function AdminConsole({
                             <button
                               type="button"
                               onClick={() => insertModalHardwareMarkdown("<pre><code>", "</code></pre>")}
-                              className="px-2 py-1 rounded hover:bg-zinc-800 hover:text-white transition font-mono cursor-pointer"
+                              className="px-2 py-1 rounded hover:bg-slate-800 hover:text-white transition font-mono cursor-pointer"
                               title="Code Block"
                             >
                               &lt;/&gt;
@@ -6690,12 +6773,12 @@ export default function AdminConsole({
                             value={modalHardware.content || ""}
                             onChange={(e) => updateModalHardware("content", e.target.value)}
                             placeholder="<h2>Hardware Overview</h2>&#10;<p>Write comprehensive hardware specs and benchmark results in HTML...</p>"
-                            className="w-full px-3.5 py-3 rounded-lg bg-[#09090b] border border-white/10 text-white font-mono text-xs leading-relaxed placeholder-zinc-600 focus:outline-none focus:border-zinc-500 transition"
+                            className="w-full px-3.5 py-3 rounded-lg bg-[#080b11] border border-white/10 text-white font-mono text-xs leading-relaxed placeholder-slate-600 focus:outline-none focus:border-slate-500 transition"
                           />
                         </div>
                       ) : (
                         <div
-                          className="p-5 rounded-lg bg-[#09090b] border border-white/5 min-h-[300px] max-h-[460px] overflow-y-auto text-xs leading-relaxed text-zinc-300 prose prose-invert prose-zinc max-w-none story-content"
+                          className="p-5 rounded-lg bg-[#080b11] border border-white/5 min-h-[300px] max-h-[460px] overflow-y-auto text-xs leading-relaxed text-slate-300 prose prose-invert prose-blue max-w-none story-content"
                           dangerouslySetInnerHTML={{ __html: renderedModalHardwareMarkdown }}
                         />
                       )}
@@ -6703,13 +6786,13 @@ export default function AdminConsole({
                   </div>
 
                   {/* Modal Sticky Footer */}
-                  <div className="p-4 sm:p-5 border-t border-white/10 flex items-center justify-between bg-[#141417]/95 backdrop-blur-sm sticky top-0 z-20">
+                  <div className="p-4 sm:p-5 border-t border-white/10 flex items-center justify-between bg-[#0e1322]/95 backdrop-blur-sm sticky top-0 z-20">
                     <div className="flex items-center gap-3">
                       {modalHardware.slug && (
                         <Link
                           href={`/hardware/${modalHardware.slug}`}
                           target="_blank"
-                          className="text-xs text-zinc-400 hover:text-white transition flex items-center gap-1"
+                          className="text-xs text-slate-400 hover:text-white transition flex items-center gap-1"
                         >
                           <span>Preview live page</span>
                           <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -6722,7 +6805,7 @@ export default function AdminConsole({
                         <button
                           type="button"
                           onClick={() => handleDeleteHardwareWithConfirm(modalHardwareIdx)}
-                          className="text-xs text-zinc-400 hover:text-red-400 transition cursor-pointer"
+                          className="text-xs text-slate-400 hover:text-red-400 transition cursor-pointer"
                         >
                           Delete item
                         </button>
@@ -6733,7 +6816,7 @@ export default function AdminConsole({
                       <button
                         type="button"
                         onClick={closeHardwareModal}
-                        className="px-4 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white text-xs font-medium transition cursor-pointer"
+                        className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-medium transition cursor-pointer"
                       >
                         Cancel
                       </button>
@@ -6742,7 +6825,7 @@ export default function AdminConsole({
                         type="button"
                         onClick={handleSaveModalHardware}
                         disabled={isSavingHardware}
-                        className="px-5 py-2 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 font-semibold text-xs tracking-wide transition  disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
+                        className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-950/40 font-semibold text-xs tracking-wide transition  disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
                       >
                         {isSavingHardware ? (
                           <>
@@ -6767,29 +6850,29 @@ export default function AdminConsole({
         {activeSubView === "items" && activeSection === "pitches" && (
           <div className="space-y-5">
             {/* Top Breadcrumb */}
-            <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs text-gray-400">
+            <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs text-slate-400">
               <Link href="/admin" className="hover:text-white transition flex items-center gap-1.5">
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
                 </svg>
                 <span>Admin</span>
               </Link>
-              <span className="text-gray-600">&gt;</span>
+              <span className="text-slate-600">&gt;</span>
               <span>Editorial</span>
-              <span className="text-gray-600">&gt;</span>
+              <span className="text-slate-600">&gt;</span>
               <span className="text-white font-semibold">Writer Pitches</span>
             </nav>
 
             {/* Card 1 — Header Card */}
-            <div className="bg-[#121214] rounded-xl border border-[#29292D] shadow-xs p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] shadow-xs p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
               <div>
                 <div className="flex flex-wrap items-center gap-2.5">
                   <h1 className="text-xl font-bold text-white tracking-tight">Writer Pitches</h1>
-                  <span className="bg-[#27272A] text-gray-200 border border-[#3F3F46] rounded-full px-2.5 py-0.5 text-xs font-bold tabular-nums">
+                  <span className="bg-blue-500/10 text-blue-300 border border-blue-500/25 rounded-full px-2.5 py-0.5 text-xs font-bold tabular-nums">
                     {pitches.length}
                   </span>
                 </div>
-                <p className="text-xs text-gray-400 mt-1">
+                <p className="text-xs text-slate-400 mt-1">
                   Manage incoming freelance story proposals, investigations, and guide pitches from the Write For Us portal.
                 </p>
               </div>
@@ -6798,10 +6881,10 @@ export default function AdminConsole({
                 <Link
                   href="/write-for-us"
                   target="_blank"
-                  className="px-4 py-2 rounded-lg bg-[#27272A] hover:bg-[#3F3F46] text-white text-xs font-medium border border-[#3F3F46] transition flex items-center gap-1.5"
+                  className="px-4 py-2 rounded-lg bg-[#161e30] hover:bg-[#253349] text-white text-xs font-medium border border-[#253349] transition flex items-center gap-1.5"
                 >
                   <span>View portal</span>
-                  <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
                   </svg>
                 </Link>
@@ -6810,7 +6893,7 @@ export default function AdminConsole({
                   type="button"
                   onClick={loadPitches}
                   disabled={isLoadingPitches}
-                  className="px-4 py-2 rounded-lg bg-[#F4F4F5] hover:bg-gray-200 text-[#18181B] text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 disabled:opacity-40 disabled:pointer-events-none"
+                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-950/40 text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 disabled:opacity-40 disabled:pointer-events-none"
                 >
                   <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
@@ -6821,7 +6904,7 @@ export default function AdminConsole({
             </div>
 
             {/* Card 2 — Status / Category Filter Strip */}
-            <div className="bg-[#121214] rounded-xl border border-[#29292D] p-3">
+            <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] p-3">
               <div className="flex items-center gap-2 overflow-x-auto">
                 {[
                   { key: "all", label: "All", count: pitches.length },
@@ -6841,14 +6924,14 @@ export default function AdminConsole({
                       }}
                       className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer flex items-center gap-2 whitespace-nowrap ${
                         isActiveTab
-                          ? "bg-[#27272A] text-white border border-[#3F3F46] font-semibold"
-                          : "bg-transparent text-gray-400 hover:bg-[#1C1C1F] border border-transparent"
+                          ? "bg-blue-600/15 text-blue-400 border border-blue-500/40 font-semibold"
+                          : "bg-transparent text-slate-400 hover:bg-[#141b2b] border border-transparent"
                       }`}
                     >
                       <span>{tab.label}</span>
                       <span
                         className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
-                          isActiveTab ? "bg-[#3F3F46] text-white" : "bg-[#18181B] text-gray-400"
+                          isActiveTab ? "bg-[#253349] text-white" : "bg-[#111827] text-slate-400"
                         }`}
                       >
                         {tab.count}
@@ -6860,7 +6943,7 @@ export default function AdminConsole({
             </div>
 
             {/* Card 3 — Search & Export Toolbar */}
-            <div className="bg-[#121214] rounded-xl border border-[#29292D] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1 max-w-xl">
                 <select
                   value={pitchSearchColumn}
@@ -6869,7 +6952,7 @@ export default function AdminConsole({
                     setPitchPage(1);
                   }}
                   aria-label="Select search column"
-                  className="bg-[#18181B] border border-[#29292D] rounded-lg px-3 py-2 text-xs text-gray-200 focus:outline-none focus:border-[#52525B] transition cursor-pointer"
+                  className="bg-[#111827] border border-[#1e293b] rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-[#3b82f6] transition cursor-pointer"
                 >
                   <option value="all">Select Search Column...</option>
                   <option value="title">Title</option>
@@ -6879,7 +6962,7 @@ export default function AdminConsole({
 
                 <div className="relative flex-1">
                   <svg
-                    className="w-3.5 h-3.5 text-gray-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
                     fill="none"
                     stroke="currentColor"
                     viewBox="0 0 24 24"
@@ -6898,7 +6981,7 @@ export default function AdminConsole({
                         ? "Search pitches by title, writer, or category..."
                         : `Search by ${pitchSearchColumn}...`
                     }
-                    className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#18181B] border border-[#29292D] text-gray-100 text-xs placeholder:text-gray-500 focus:outline-none focus:border-[#52525B] transition"
+                    className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#111827] border border-[#1e293b] text-slate-100 text-xs placeholder:text-slate-500 focus:outline-none focus:border-[#3b82f6] transition"
                   />
                 </div>
               </div>
@@ -6906,7 +6989,7 @@ export default function AdminConsole({
               <button
                 type="button"
                 onClick={handleExportPitchesCsv}
-                className="rounded-lg border border-[#3F3F46] bg-[#27272A] text-white hover:bg-[#3F3F46] px-3.5 py-2 text-xs font-medium transition cursor-pointer flex items-center justify-center gap-2 flex-shrink-0"
+                className="rounded-lg border border-[#253349] bg-[#161e30] text-white hover:bg-[#253349] px-3.5 py-2 text-xs font-medium transition cursor-pointer flex items-center justify-center gap-2 flex-shrink-0"
               >
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
@@ -6917,13 +7000,13 @@ export default function AdminConsole({
 
             {/* Card 4 — Data Table Card */}
             {isLoadingPitches ? (
-              <div className="bg-[#121214] rounded-xl border border-[#29292D] py-24 text-center text-xs text-gray-400">
+              <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] py-24 text-center text-xs text-slate-400">
                 Loading pitch submissions...
               </div>
             ) : filteredPitches.length === 0 ? (
-              <div className="bg-[#121214] rounded-xl border border-[#29292D] p-12 text-center">
-                <p className="text-sm text-gray-200 font-semibold">No pitch submissions found</p>
-                <p className="text-xs text-gray-400 mt-1">
+              <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] p-12 text-center">
+                <p className="text-sm text-slate-200 font-semibold">No pitch submissions found</p>
+                <p className="text-xs text-slate-400 mt-1">
                   {pitchSearchQuery
                     ? `No pitch matches "${pitchSearchQuery}". Try another search term.`
                     : "No pitches in this filter status."}
@@ -6932,15 +7015,15 @@ export default function AdminConsole({
                   <button
                     type="button"
                     onClick={() => setPitchSearchQuery("")}
-                    className="mt-4 px-3.5 py-1.5 rounded-lg bg-[#27272A] border border-[#3F3F46] text-white text-xs hover:bg-[#3F3F46] cursor-pointer"
+                    className="mt-4 px-3.5 py-1.5 rounded-lg bg-[#161e30] border border-[#253349] text-white text-xs hover:bg-[#253349] cursor-pointer"
                   >
                     Clear search
                   </button>
                 )}
               </div>
             ) : (
-              <div className="bg-[#121214] rounded-xl border border-[#29292D]">
-                <div className="hidden md:grid md:grid-cols-12 gap-4 px-5 py-3 bg-[#18181B] border-b border-[#29292D] rounded-t-xl text-[11px] font-bold text-gray-400 tracking-wider uppercase">
+              <div className="bg-[#0e131f] rounded-xl border border-[#1e293b]">
+                <div className="hidden md:grid md:grid-cols-12 gap-4 px-5 py-3 bg-[#111827] border-b border-[#1e293b] rounded-t-xl text-[11px] font-bold text-slate-400 tracking-wider uppercase">
                   <div className="col-span-5">Pitch</div>
                   <div className="col-span-2">Writer</div>
                   <div className="col-span-2">Category</div>
@@ -6949,18 +7032,18 @@ export default function AdminConsole({
                   <div className="col-span-1 text-right">Actions</div>
                 </div>
 
-                <div className="divide-y divide-[#242427]">
+                <div className="divide-y divide-[#1e293b]">
                   {paginatedPitches.map((item, pageIdx) => {
                     const isMenuOpen = openMenuKey === `pitch-${item.id}`;
                     const openUpward = paginatedPitches.length > 2 && pageIdx >= paginatedPitches.length - 2;
                     const statusBadgeClass =
                       item.status === "accepted"
-                        ? "bg-[#27272A] text-white border-[#52525B]"
+                        ? "bg-[#161e30] text-white border-[#3b82f6]"
                         : item.status === "under_review"
-                        ? "bg-[#3F3F46] text-gray-100 border-[#52525B]"
+                        ? "bg-[#253349] text-slate-100 border-[#3b82f6]"
                         : item.status === "declined"
-                        ? "bg-[#121214] text-gray-500 border-[#29292D]"
-                        : "bg-[#18181B] text-gray-400 border-[#3F3F46]";
+                        ? "bg-[#0e131f] text-slate-500 border-[#1e293b]"
+                        : "bg-[#111827] text-slate-400 border-[#253349]";
                     const statusLabel =
                       item.status === "under_review"
                         ? "Review"
@@ -6973,32 +7056,32 @@ export default function AdminConsole({
                     return (
                       <div
                         key={item.id}
-                        className="px-5 py-4 grid grid-cols-1 md:grid-cols-12 items-center gap-4 hover:bg-[#1C1C1F] transition-colors"
+                        className="px-5 py-4 grid grid-cols-1 md:grid-cols-12 items-center gap-4 hover:bg-[#141b2b] transition-colors"
                       >
                         {/* Pitch Info */}
                         <div className="md:col-span-5 min-w-0">
                           <div className="flex items-center gap-2">
-                            <span className="font-mono text-[10px] text-gray-500">#{item.id}</span>
+                            <span className="font-mono text-[10px] text-slate-500">#{item.id}</span>
                             <h3
                               onClick={() => setSelectedPitch(item)}
-                              className="text-sm font-bold text-gray-100 hover:text-white transition cursor-pointer truncate"
+                              className="text-sm font-bold text-slate-100 hover:text-white transition cursor-pointer truncate"
                               title={item.title}
                             >
                               {item.title}
                             </h3>
                           </div>
-                          <p className="text-xs text-gray-400 truncate mt-0.5">{item.pitch}</p>
+                          <p className="text-xs text-slate-400 truncate mt-0.5">{item.pitch}</p>
                         </div>
 
                         {/* Writer */}
                         <div className="md:col-span-2 min-w-0">
-                          <div className="text-xs font-semibold text-gray-200 truncate">{item.name}</div>
-                          <div className="text-[11px] text-gray-400 truncate">{item.email}</div>
+                          <div className="text-xs font-semibold text-slate-200 truncate">{item.name}</div>
+                          <div className="text-[11px] text-slate-400 truncate">{item.email}</div>
                         </div>
 
                         {/* Category */}
                         <div className="md:col-span-2 flex items-center">
-                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#27272A] text-gray-300 border border-[#3F3F46] truncate">
+                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#161e30] text-slate-300 border border-[#253349] truncate">
                             {item.category}
                           </span>
                         </div>
@@ -7011,7 +7094,7 @@ export default function AdminConsole({
                         </div>
 
                         {/* Received */}
-                        <div className="md:col-span-1 text-xs text-gray-400 tabular-nums">
+                        <div className="md:col-span-1 text-xs text-slate-400 tabular-nums">
                           {new Date(item.createdAt).toLocaleDateString("en-US", {
                             month: "short",
                             day: "numeric",
@@ -7028,7 +7111,7 @@ export default function AdminConsole({
                             }}
                             aria-label="Pitch actions"
                             title="Actions"
-                            className="w-8 h-8 rounded-lg bg-[#18181B] text-gray-300 hover:bg-[#27272A] hover:text-white border border-[#29292D] flex items-center justify-center transition cursor-pointer"
+                            className="w-8 h-8 rounded-lg bg-[#111827] text-slate-300 hover:bg-[#161e30] hover:text-white border border-[#1e293b] flex items-center justify-center transition cursor-pointer"
                           >
                             <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
                               <circle cx="12" cy="5" r="1.75" />
@@ -7042,7 +7125,7 @@ export default function AdminConsole({
                               onClick={(e) => e.stopPropagation()}
                               className={`absolute right-0 ${
                                 openUpward ? "bottom-10" : "top-10"
-                              } z-40 w-48 rounded-xl bg-[#18181B] border border-[#3F3F46] py-1.5 shadow-xl`}
+                              } z-40 w-48 rounded-xl bg-[#111827] border border-[#253349] py-1.5 shadow-xl`}
                             >
                               <button
                                 type="button"
@@ -7050,9 +7133,9 @@ export default function AdminConsole({
                                   setOpenMenuKey(null);
                                   setSelectedPitch(item);
                                 }}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
                                 </svg>
@@ -7062,15 +7145,15 @@ export default function AdminConsole({
                               <a
                                 href={`mailto:${item.email}?subject=TheGamerX Pitch: ${encodeURIComponent(item.title)}`}
                                 onClick={() => setOpenMenuKey(null)}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white flex items-center gap-2.5 transition"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white flex items-center gap-2.5 transition"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
                                 </svg>
                                 <span>Email writer</span>
                               </a>
 
-                              <div className="my-1 border-t border-[#29292D]" />
+                              <div className="my-1 border-t border-[#1e293b]" />
 
                               {(
                                 [
@@ -7088,16 +7171,16 @@ export default function AdminConsole({
                                     setOpenMenuKey(null);
                                     handleUpdatePitchStatus(item.id, opt.status);
                                   }}
-                                  className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white disabled:opacity-40 disabled:pointer-events-none flex items-center justify-between transition cursor-pointer"
+                                  className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white disabled:opacity-40 disabled:pointer-events-none flex items-center justify-between transition cursor-pointer"
                                 >
                                   <span>{opt.label}</span>
                                   {item.status === opt.status && (
-                                    <span className="text-[10px] text-gray-400">Current</span>
+                                    <span className="text-[10px] text-slate-400">Current</span>
                                   )}
                                 </button>
                               ))}
 
-                              <div className="my-1 border-t border-[#29292D]" />
+                              <div className="my-1 border-t border-[#1e293b]" />
 
                               <button
                                 type="button"
@@ -7105,9 +7188,9 @@ export default function AdminConsole({
                                   setOpenMenuKey(null);
                                   handleDeletePitch(item.id);
                                 }}
-                                className="w-full px-3.5 py-2 text-left text-xs text-gray-300 hover:bg-[#27272A] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
+                                className="w-full px-3.5 py-2 text-left text-xs text-slate-300 hover:bg-[#161e30] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
                               >
-                                <svg className="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                                 </svg>
                                 <span>Delete pitch</span>
@@ -7132,18 +7215,18 @@ export default function AdminConsole({
                   if (e.target === e.currentTarget) setSelectedPitch(null);
                 }}
               >
-                <div className="w-full max-w-2xl bg-[#121214] border border-[#29292D] rounded-xl overflow-hidden shadow-2xl">
-                  <div className="px-6 py-4 bg-[#18181B] border-b border-[#29292D] flex items-center justify-between">
+                <div className="w-full max-w-2xl bg-[#0e131f] border border-[#1e293b] rounded-xl overflow-hidden shadow-2xl">
+                  <div className="px-6 py-4 bg-[#111827] border-b border-[#1e293b] flex items-center justify-between">
                     <div className="flex items-center gap-2">
-                      <span className="font-mono text-xs text-gray-400">#{selectedPitch.id}</span>
-                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#27272A] text-gray-300 border border-[#3F3F46]">
+                      <span className="font-mono text-xs text-slate-400">#{selectedPitch.id}</span>
+                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#161e30] text-slate-300 border border-[#253349]">
                         {selectedPitch.category}
                       </span>
                     </div>
                     <button
                       type="button"
                       onClick={() => setSelectedPitch(null)}
-                      className="w-7 h-7 rounded-lg bg-[#121214] text-gray-400 hover:text-white border border-[#29292D] flex items-center justify-center cursor-pointer"
+                      className="w-7 h-7 rounded-lg bg-[#0e131f] text-slate-400 hover:text-white border border-[#1e293b] flex items-center justify-center cursor-pointer"
                     >
                       &times;
                     </button>
@@ -7152,26 +7235,26 @@ export default function AdminConsole({
                   <div className="p-6 space-y-4 max-h-[75vh] overflow-y-auto">
                     <div>
                       <h2 className="text-lg font-bold text-white">{selectedPitch.title}</h2>
-                      <p className="text-xs text-gray-400 mt-1">
-                        By <span className="text-gray-200 font-semibold">{selectedPitch.name}</span> ({selectedPitch.email})
+                      <p className="text-xs text-slate-400 mt-1">
+                        By <span className="text-slate-200 font-semibold">{selectedPitch.name}</span> ({selectedPitch.email})
                         {selectedPitch.estimatedWords ? ` · ${selectedPitch.estimatedWords}` : ""}
                       </p>
                     </div>
 
-                    <div className="p-4 rounded-lg bg-[#0B0B0D] border border-[#29292D] text-xs text-gray-300 leading-relaxed whitespace-pre-wrap">
+                    <div className="p-4 rounded-lg bg-[#080b11] border border-[#1e293b] text-xs text-slate-300 leading-relaxed whitespace-pre-wrap">
                       {selectedPitch.pitch}
                     </div>
 
                     {selectedPitch.samples && (
-                      <div className="text-xs text-gray-400">
-                        <span className="font-semibold text-gray-200">Writing Samples:</span>{" "}
+                      <div className="text-xs text-slate-400">
+                        <span className="font-semibold text-slate-200">Writing Samples:</span>{" "}
                         <span className="font-mono text-[11px] break-all">{selectedPitch.samples}</span>
                       </div>
                     )}
 
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#29292D]">
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#1e293b]">
                       <div className="flex items-center gap-2">
-                        <span className="text-xs text-gray-400">Status:</span>
+                        <span className="text-xs text-slate-400">Status:</span>
                         <select
                           value={selectedPitch.status}
                           disabled={isSavingPitches}
@@ -7180,7 +7263,7 @@ export default function AdminConsole({
                             handleUpdatePitchStatus(selectedPitch.id, nextStatus);
                             setSelectedPitch({ ...selectedPitch, status: nextStatus });
                           }}
-                          className="bg-[#18181B] border border-[#3F3F46] rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none cursor-pointer"
+                          className="bg-[#111827] border border-[#253349] rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none cursor-pointer"
                         >
                           <option value="pending">Pending</option>
                           <option value="under_review">Under Review</option>
@@ -7195,14 +7278,14 @@ export default function AdminConsole({
                             href={selectedPitch.portfolioUrl}
                             target="_blank"
                             rel="noreferrer"
-                            className="px-3 py-1.5 rounded-lg bg-[#27272A] hover:bg-[#3F3F46] text-white text-xs border border-[#3F3F46]"
+                            className="px-3 py-1.5 rounded-lg bg-[#161e30] hover:bg-[#253349] text-white text-xs border border-[#253349]"
                           >
                             Portfolio
                           </a>
                         )}
                         <a
                           href={`mailto:${selectedPitch.email}?subject=TheGamerX Pitch: ${encodeURIComponent(selectedPitch.title)}`}
-                          className="px-3.5 py-1.5 rounded-lg bg-[#F4F4F5] hover:bg-gray-200 text-[#18181B] text-xs font-semibold"
+                          className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-950/40 text-xs font-semibold"
                         >
                           Reply via email
                         </a>
@@ -7245,29 +7328,29 @@ export default function AdminConsole({
           return (
             <div className="space-y-5">
               {/* Top Breadcrumb */}
-              <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs text-gray-400">
+              <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs text-slate-400">
                 <Link href="/admin" className="hover:text-white transition flex items-center gap-1.5">
                   <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
                   </svg>
                   <span>Admin</span>
                 </Link>
-                <span className="text-gray-600">&gt;</span>
+                <span className="text-slate-600">&gt;</span>
                 <span>Assets</span>
-                <span className="text-gray-600">&gt;</span>
+                <span className="text-slate-600">&gt;</span>
                 <span className="text-white font-semibold">Media Library</span>
               </nav>
 
               {/* Card 1 — Header Card */}
-              <div className="bg-[#121214] rounded-xl border border-[#29292D] shadow-xs p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+              <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] shadow-xs p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
                 <div>
                   <div className="flex flex-wrap items-center gap-2.5">
                     <h1 className="text-xl font-bold text-white tracking-tight">Media Library (ImageKit.io)</h1>
-                    <span className="bg-[#27272A] text-gray-200 border border-[#3F3F46] rounded-full px-2.5 py-0.5 text-xs font-bold tabular-nums">
+                    <span className="bg-blue-500/10 text-blue-300 border border-blue-500/25 rounded-full px-2.5 py-0.5 text-xs font-bold tabular-nums">
                       {mediaFiles.length}
                     </span>
                   </div>
-                  <p className="text-xs text-gray-400 mt-1">
+                  <p className="text-xs text-slate-400 mt-1">
                     Upload, inspect, tag, copy CDN URLs, and manage all images stored on ImageKit.io.
                   </p>
                 </div>
@@ -7277,7 +7360,7 @@ export default function AdminConsole({
                     type="button"
                     onClick={loadMedia}
                     disabled={isLoadingMedia}
-                    className="px-4 py-2 rounded-lg bg-[#27272A] hover:bg-[#3F3F46] text-white text-xs font-medium border border-[#3F3F46] transition cursor-pointer disabled:opacity-40"
+                    className="px-4 py-2 rounded-lg bg-[#161e30] hover:bg-[#253349] text-white text-xs font-medium border border-[#253349] transition cursor-pointer disabled:opacity-40"
                   >
                     {isLoadingMedia ? "Refreshing..." : "Refresh"}
                   </button>
@@ -7293,7 +7376,7 @@ export default function AdminConsole({
                     type="button"
                     onClick={() => mediaUploadInputRef.current?.click()}
                     disabled={isUploadingMedia}
-                    className="px-4 py-2 rounded-lg bg-[#F4F4F5] hover:bg-gray-200 text-[#18181B] text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                    className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-950/40 text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
                   >
                     <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
@@ -7304,7 +7387,7 @@ export default function AdminConsole({
               </div>
 
               {/* Card 2 — Folder Filter Strip */}
-              <div className="bg-[#121214] rounded-xl border border-[#29292D] p-3">
+              <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] p-3">
                 <div className="flex items-center gap-2 overflow-x-auto">
                   {[
                     { key: "all", label: "All" },
@@ -7313,6 +7396,7 @@ export default function AdminConsole({
                     { key: "industry", label: "Analysis" },
                     { key: "reviews", label: "Hardware" },
                     { key: "hero", label: "Hero" },
+                    { key: "media", label: "Media" },
                     { key: "uploads", label: "Uploads" },
                   ].map((tab) => {
                     const isActiveTab = mediaFilter === tab.key;
@@ -7330,14 +7414,14 @@ export default function AdminConsole({
                         }}
                         className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer flex items-center gap-2 whitespace-nowrap ${
                           isActiveTab
-                            ? "bg-[#27272A] text-white border border-[#3F3F46] font-semibold"
-                            : "bg-transparent text-gray-400 hover:bg-[#1C1C1F] border border-transparent"
+                            ? "bg-blue-600/15 text-blue-400 border border-blue-500/40 font-semibold"
+                            : "bg-transparent text-slate-400 hover:bg-[#141b2b] border border-transparent"
                         }`}
                       >
                         <span>{tab.label}</span>
                         <span
                           className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
-                            isActiveTab ? "bg-[#3F3F46] text-white" : "bg-[#18181B] text-gray-400"
+                            isActiveTab ? "bg-[#253349] text-white" : "bg-[#111827] text-slate-400"
                           }`}
                         >
                           {count}
@@ -7349,10 +7433,10 @@ export default function AdminConsole({
               </div>
 
               {/* Card 3 — Search & Export Toolbar */}
-              <div className="bg-[#121214] rounded-xl border border-[#29292D] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="relative flex-1 max-w-md">
                   <svg
-                    className="w-3.5 h-3.5 text-gray-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
                     fill="none"
                     stroke="currentColor"
                     viewBox="0 0 24 24"
@@ -7367,7 +7451,7 @@ export default function AdminConsole({
                       setMediaPage(1);
                     }}
                     placeholder="Search ImageKit files by name, folder, or tag..."
-                    className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#18181B] border border-[#29292D] text-gray-100 text-xs placeholder:text-gray-500 focus:outline-none focus:border-[#52525B] transition"
+                    className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#111827] border border-[#1e293b] text-slate-100 text-xs placeholder:text-slate-500 focus:outline-none focus:border-[#3b82f6] transition"
                   />
                 </div>
 
@@ -7388,7 +7472,7 @@ export default function AdminConsole({
                       ])
                     )
                   }
-                  className="rounded-lg border border-[#3F3F46] bg-[#27272A] text-white hover:bg-[#3F3F46] px-3.5 py-2 text-xs font-medium transition cursor-pointer flex items-center justify-center gap-2 flex-shrink-0"
+                  className="rounded-lg border border-[#253349] bg-[#161e30] text-white hover:bg-[#253349] px-3.5 py-2 text-xs font-medium transition cursor-pointer flex items-center justify-center gap-2 flex-shrink-0"
                 >
                   <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
@@ -7399,17 +7483,17 @@ export default function AdminConsole({
 
               {/* Card 4 — Media Table Card */}
               {isLoadingMedia ? (
-                <div className="bg-[#121214] rounded-xl border border-[#29292D] py-24 text-center text-xs text-gray-400">
+                <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] py-24 text-center text-xs text-slate-400">
                   Loading ImageKit media library...
                 </div>
               ) : filteredMedia.length === 0 ? (
-                <div className="bg-[#121214] rounded-xl border border-[#29292D] p-12 text-center">
-                  <p className="text-sm text-gray-200 font-semibold">No media files found</p>
-                  <p className="text-xs text-gray-400 mt-1">Upload an image to ImageKit.io to get started.</p>
+                <div className="bg-[#0e131f] rounded-xl border border-[#1e293b] p-12 text-center">
+                  <p className="text-sm text-slate-200 font-semibold">No media files found</p>
+                  <p className="text-xs text-slate-400 mt-1">Upload an image to ImageKit.io to get started.</p>
                 </div>
               ) : (
-                <div className="bg-[#121214] rounded-xl border border-[#29292D]">
-                  <div className="hidden md:grid md:grid-cols-12 gap-4 px-5 py-3 bg-[#18181B] border-b border-[#29292D] rounded-t-xl text-[11px] font-bold text-gray-400 tracking-wider uppercase">
+                <div className="bg-[#0e131f] rounded-xl border border-[#1e293b]">
+                  <div className="hidden md:grid md:grid-cols-12 gap-4 px-5 py-3 bg-[#111827] border-b border-[#1e293b] rounded-t-xl text-[11px] font-bold text-slate-400 tracking-wider uppercase">
                     <div className="col-span-5">Image</div>
                     <div className="col-span-2">Dimensions</div>
                     <div className="col-span-3">Tags</div>
@@ -7417,7 +7501,7 @@ export default function AdminConsole({
                     <div className="col-span-1 text-right">Actions</div>
                   </div>
 
-                  <div className="divide-y divide-[#242427]">
+                  <div className="divide-y divide-[#1e293b]">
                     {paginatedMedia.map((file, pageIdx) => {
                       const isMenuOpen = openMenuKey === `media-${file.fileId}`;
                       const openUpward = paginatedMedia.length > 2 && pageIdx >= paginatedMedia.length - 2;
@@ -7425,10 +7509,10 @@ export default function AdminConsole({
                       return (
                         <div
                           key={file.fileId}
-                          className="px-5 py-4 grid grid-cols-1 md:grid-cols-12 items-center gap-4 hover:bg-[#1C1C1F] transition-colors"
+                          className="px-5 py-4 grid grid-cols-1 md:grid-cols-12 items-center gap-4 hover:bg-[#141b2b] transition-colors"
                         >
                           <div className="md:col-span-5 flex items-center gap-3.5 min-w-0">
-                            <div className="relative w-14 h-10 rounded-lg overflow-hidden bg-[#18181B] border border-[#29292D] flex-shrink-0">
+                            <div className="relative w-14 h-10 rounded-lg overflow-hidden bg-[#111827] border border-[#1e293b] flex-shrink-0">
                               <Image
                                 src={file.thumbnail || file.url}
                                 alt={file.name}
@@ -7438,16 +7522,16 @@ export default function AdminConsole({
                               />
                             </div>
                             <div className="min-w-0 flex-1">
-                              <div className="text-sm font-bold text-gray-100 truncate" title={file.name}>
+                              <div className="text-sm font-bold text-slate-100 truncate" title={file.name}>
                                 {file.name}
                               </div>
-                              <div className="text-[11px] font-mono text-gray-400 truncate" title={file.url}>
+                              <div className="text-[11px] font-mono text-slate-400 truncate" title={file.url}>
                                 {file.filePath}
                               </div>
                             </div>
                           </div>
 
-                          <div className="md:col-span-2 text-xs text-gray-300 font-mono tabular-nums">
+                          <div className="md:col-span-2 text-xs text-slate-300 font-mono tabular-nums">
                             {file.width && file.height ? `${file.width} × ${file.height}` : "—"}
                           </div>
 
@@ -7456,17 +7540,17 @@ export default function AdminConsole({
                               (file.tags || []).slice(0, 3).map((tag) => (
                                 <span
                                   key={tag}
-                                  className="px-2 py-0.5 rounded-full text-[10px] bg-[#27272A] text-gray-300 border border-[#3F3F46]"
+                                  className="px-2 py-0.5 rounded-full text-[10px] bg-[#161e30] text-slate-300 border border-[#253349]"
                                 >
                                   {tag}
                                 </span>
                               ))
                             ) : (
-                              <span className="text-xs text-gray-500">—</span>
+                              <span className="text-xs text-slate-500">—</span>
                             )}
                           </div>
 
-                          <div className="md:col-span-1 text-xs text-gray-400 tabular-nums">
+                          <div className="md:col-span-1 text-xs text-slate-400 tabular-nums">
                             {file.size ? `${Math.max(1, Math.round(file.size / 1024))} KB` : "—"}
                           </div>
 
@@ -7479,7 +7563,7 @@ export default function AdminConsole({
                               }}
                               aria-label="Media actions"
                               title="Actions"
-                              className="w-8 h-8 rounded-lg bg-[#18181B] text-gray-300 hover:bg-[#27272A] hover:text-white border border-[#29292D] flex items-center justify-center transition cursor-pointer"
+                              className="w-8 h-8 rounded-lg bg-[#111827] text-slate-300 hover:bg-[#161e30] hover:text-white border border-[#1e293b] flex items-center justify-center transition cursor-pointer"
                             >
                               <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
                                 <circle cx="12" cy="5" r="1.75" />
@@ -7493,7 +7577,7 @@ export default function AdminConsole({
                                 onClick={(e) => e.stopPropagation()}
                                 className={`absolute right-0 ${
                                   openUpward ? "bottom-10" : "top-10"
-                                } z-40 w-48 rounded-xl bg-[#18181B] border border-[#3F3F46] py-1.5 shadow-xl`}
+                                } z-40 w-48 rounded-xl bg-[#111827] border border-[#253349] py-1.5 shadow-xl`}
                               >
                                 <button
                                   type="button"
@@ -7502,7 +7586,7 @@ export default function AdminConsole({
                                     navigator.clipboard?.writeText(file.url);
                                     setSaveMessage({ type: "success", text: `Copied URL: ${file.url}` });
                                   }}
-                                  className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
+                                  className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
                                 >
                                   <span>Copy CDN URL</span>
                                 </button>
@@ -7512,7 +7596,7 @@ export default function AdminConsole({
                                   target="_blank"
                                   rel="noreferrer"
                                   onClick={() => setOpenMenuKey(null)}
-                                  className="block w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white transition"
+                                  className="block w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white transition"
                                 >
                                   Open in new tab
                                 </a>
@@ -7524,12 +7608,12 @@ export default function AdminConsole({
                                     setEditingMediaFile(file);
                                     setEditingMediaTags((file.tags || []).join(", "));
                                   }}
-                                  className="w-full px-3.5 py-2 text-left text-xs text-gray-200 hover:bg-[#27272A] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
+                                  className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#161e30] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
                                 >
                                   <span>Edit tags</span>
                                 </button>
 
-                                <div className="my-1 border-t border-[#29292D]" />
+                                <div className="my-1 border-t border-[#1e293b]" />
 
                                 <button
                                   type="button"
@@ -7537,7 +7621,7 @@ export default function AdminConsole({
                                     setOpenMenuKey(null);
                                     handleDeleteMediaFile(file);
                                   }}
-                                  className="w-full px-3.5 py-2 text-left text-xs text-gray-300 hover:bg-[#27272A] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
+                                  className="w-full px-3.5 py-2 text-left text-xs text-slate-300 hover:bg-[#161e30] hover:text-white flex items-center gap-2.5 transition cursor-pointer"
                                 >
                                   <span>Delete from ImageKit</span>
                                 </button>
@@ -7563,22 +7647,22 @@ export default function AdminConsole({
                 >
                   <form
                     onSubmit={handleSaveMediaTags}
-                    className="w-full max-w-md bg-[#121214] border border-[#29292D] rounded-xl overflow-hidden shadow-2xl"
+                    className="w-full max-w-md bg-[#0e131f] border border-[#1e293b] rounded-xl overflow-hidden shadow-2xl"
                   >
-                    <div className="px-6 py-4 bg-[#18181B] border-b border-[#29292D] flex items-center justify-between">
+                    <div className="px-6 py-4 bg-[#111827] border-b border-[#1e293b] flex items-center justify-between">
                       <h2 className="text-sm font-bold text-white">Edit Image Tags</h2>
                       <button
                         type="button"
                         onClick={() => setEditingMediaFile(null)}
-                        className="w-7 h-7 rounded-lg bg-[#121214] text-gray-400 hover:text-white border border-[#29292D] flex items-center justify-center cursor-pointer"
+                        className="w-7 h-7 rounded-lg bg-[#0e131f] text-slate-400 hover:text-white border border-[#1e293b] flex items-center justify-center cursor-pointer"
                       >
                         &times;
                       </button>
                     </div>
                     <div className="p-6 space-y-3">
-                      <p className="text-xs text-gray-400 font-mono truncate">{editingMediaFile.name}</p>
+                      <p className="text-xs text-slate-400 font-mono truncate">{editingMediaFile.name}</p>
                       <div>
-                        <label className="block text-xs font-medium text-gray-300 mb-1.5">
+                        <label className="block text-xs font-medium text-slate-300 mb-1.5">
                           Tags (comma-separated)
                         </label>
                         <input
@@ -7586,21 +7670,21 @@ export default function AdminConsole({
                           value={editingMediaTags}
                           onChange={(e) => setEditingMediaTags(e.target.value)}
                           placeholder="thegamerx, hero, news"
-                          className="w-full px-3.5 py-2 rounded-lg bg-[#18181B] border border-[#29292D] text-gray-100 text-xs focus:outline-none focus:border-[#52525B]"
+                          className="w-full px-3.5 py-2 rounded-lg bg-[#111827] border border-[#1e293b] text-slate-100 text-xs focus:outline-none focus:border-[#3b82f6]"
                         />
                       </div>
                     </div>
-                    <div className="px-6 py-3.5 bg-[#18181B] border-t border-[#29292D] flex items-center justify-end gap-2">
+                    <div className="px-6 py-3.5 bg-[#111827] border-t border-[#1e293b] flex items-center justify-end gap-2">
                       <button
                         type="button"
                         onClick={() => setEditingMediaFile(null)}
-                        className="px-3.5 py-1.5 rounded-lg bg-[#27272A] text-white text-xs border border-[#3F3F46] cursor-pointer"
+                        className="px-3.5 py-1.5 rounded-lg bg-[#161e30] text-white text-xs border border-[#253349] cursor-pointer"
                       >
                         Cancel
                       </button>
                       <button
                         type="submit"
-                        className="px-4 py-1.5 rounded-lg bg-[#F4F4F5] text-[#18181B] text-xs font-semibold cursor-pointer"
+                        className="px-4 py-1.5 rounded-lg bg-blue-600 text-white shadow-sm shadow-blue-950/40 text-xs font-semibold cursor-pointer"
                       >
                         Save tags
                       </button>
@@ -7608,6 +7692,111 @@ export default function AdminConsole({
                   </form>
                 </div>
               )}
+            </div>
+          );
+        })()}
+
+        {/* Reusable ImageKit Media Library Picker Modal */}
+        {mediaPickerTarget && (() => {
+          const q = mediaPickerSearch.trim().toLowerCase();
+          const pickerFiles = q
+            ? mediaFiles.filter(
+                (f) =>
+                  f.name.toLowerCase().includes(q) ||
+                  (f.filePath || "").toLowerCase().includes(q) ||
+                  (Array.isArray(f.tags) && f.tags.some((t) => t.toLowerCase().includes(q)))
+              )
+            : mediaFiles;
+
+          return (
+            <div
+              className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setMediaPickerTarget(null);
+              }}
+            >
+              <div className="w-full max-w-4xl max-h-[85vh] flex flex-col bg-[#0e131f] border border-blue-500/30 rounded-2xl overflow-hidden shadow-2xl">
+                <div className="px-6 py-4 bg-[#111827] border-b border-[#1e293b] flex items-center justify-between gap-4">
+                  <div>
+                    <h2 className="text-sm font-bold text-white">
+                      Select Image from ImageKit Media Library
+                    </h2>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      For: <span className="text-blue-400 font-semibold">{mediaPickerTarget.label}</span>
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setMediaPickerTarget(null)}
+                      className="w-8 h-8 rounded-lg bg-[#0e131f] text-slate-400 hover:text-white border border-[#1e293b] flex items-center justify-center text-lg leading-none cursor-pointer"
+                    >
+                      &times;
+                    </button>
+                  </div>
+                </div>
+
+                <div className="px-6 py-3 bg-[#0a0e17] border-b border-[#1e293b] flex items-center justify-between gap-3">
+                  <input
+                    type="text"
+                    value={mediaPickerSearch}
+                    onChange={(e) => setMediaPickerSearch(e.target.value)}
+                    placeholder="Search ImageKit files by name, folder, or tag..."
+                    className="flex-1 px-3.5 py-2 rounded-lg bg-[#111827] border border-[#1e293b] text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-blue-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={loadMedia}
+                    className="px-3 py-2 rounded-lg bg-[#161e30] hover:bg-[#1e293b] text-xs text-slate-200 border border-[#253349] cursor-pointer"
+                  >
+                    Refresh
+                  </button>
+                </div>
+
+                <div className="flex-1 overflow-y-auto p-5">
+                  {isLoadingMedia ? (
+                    <div className="py-16 text-center text-xs text-slate-400">
+                      Loading images from ImageKit.io...
+                    </div>
+                  ) : pickerFiles.length === 0 ? (
+                    <div className="py-16 text-center text-xs text-slate-400">
+                      No images found. Upload images from the <span className="text-blue-400 font-semibold">Media Library</span> page first.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3.5">
+                      {pickerFiles.map((file) => (
+                        <button
+                          key={file.fileId}
+                          type="button"
+                          onClick={() => {
+                            mediaPickerTarget.onSelect(file.url);
+                            setMediaPickerTarget(null);
+                          }}
+                          className="group text-left rounded-xl bg-[#080b11] border border-[#1e293b] hover:border-blue-500 overflow-hidden transition cursor-pointer"
+                        >
+                          <div className="relative aspect-[16/10] bg-slate-900 overflow-hidden">
+                            <Image
+                              src={file.thumbnail || file.url}
+                              alt={file.name}
+                              fill
+                              sizes="200px"
+                              className="object-cover group-hover:scale-105 transition-transform duration-200"
+                            />
+                          </div>
+                          <div className="p-2.5">
+                            <p className="text-[11px] font-semibold text-slate-200 truncate group-hover:text-blue-400">
+                              {file.name}
+                            </p>
+                            <p className="text-[10px] text-slate-500 font-mono truncate mt-0.5">
+                              {file.width && file.height ? `${file.width}×${file.height}` : file.filePath}
+                            </p>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
           );
         })()}

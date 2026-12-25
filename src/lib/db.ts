@@ -154,8 +154,15 @@ async function runSchemaQuery(): Promise<void> {
           author JSONB NOT NULL DEFAULT '{}'::jsonb,
           content TEXT NOT NULL,
           reactions JSONB NOT NULL DEFAULT '{"hype":0,"playedIt":0,"rip":0,"insightful":0}'::jsonb,
-          replies JSONB NOT NULL DEFAULT '[]'::jsonb
+          replies JSONB NOT NULL DEFAULT '[]'::jsonb,
+          likes INT NOT NULL DEFAULT 0,
+          dislikes INT NOT NULL DEFAULT 0,
+          topics JSONB NOT NULL DEFAULT '[]'::jsonb
         );
+
+        ALTER TABLE forum_threads ADD COLUMN IF NOT EXISTS likes INT NOT NULL DEFAULT 0;
+        ALTER TABLE forum_threads ADD COLUMN IF NOT EXISTS dislikes INT NOT NULL DEFAULT 0;
+        ALTER TABLE forum_threads ADD COLUMN IF NOT EXISTS topics JSONB NOT NULL DEFAULT '[]'::jsonb;
 
         CREATE TABLE IF NOT EXISTS forum_users (
           id TEXT PRIMARY KEY,
@@ -170,6 +177,29 @@ async function runSchemaQuery(): Promise<void> {
           bio TEXT,
           password_hash TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS forum_discussions (
+          id TEXT PRIMARY KEY,
+          game_id TEXT,
+          game_slug TEXT NOT NULL,
+          topic_id TEXT,
+          parent_id TEXT,
+          user_id TEXT,
+          author_name TEXT NOT NULL DEFAULT 'GamerPlayer',
+          title TEXT,
+          tag TEXT NOT NULL DEFAULT 'Discussion',
+          content TEXT NOT NULL,
+          likes INT NOT NULL DEFAULT 0,
+          dislikes INT NOT NULL DEFAULT 0,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_forum_discussions_game_slug ON forum_discussions (game_slug);
+        CREATE INDEX IF NOT EXISTS idx_forum_discussions_game_id ON forum_discussions (game_id);
+        CREATE INDEX IF NOT EXISTS idx_forum_discussions_user_id ON forum_discussions (user_id);
+        CREATE INDEX IF NOT EXISTS idx_forum_discussions_topic_id ON forum_discussions (topic_id);
+        CREATE INDEX IF NOT EXISTS idx_forum_discussions_parent_id ON forum_discussions (parent_id);
       `);
 }
 

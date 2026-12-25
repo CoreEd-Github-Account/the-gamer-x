@@ -5,7 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { SITE_INFO, NAV_LINKS } from "../data/landingData";
-import { useGamerAuth } from "../context/GamerAuthContext";
+import { useSession, signOut } from "@/lib/authClient";
 
 export interface HeaderProps {
   logoUrl?: string;
@@ -13,10 +13,9 @@ export interface HeaderProps {
 
 export const Header: React.FC<HeaderProps> = ({ logoUrl }) => {
   const pathname = usePathname();
-  const { currentGamer, openAuthModal, logout } = useGamerAuth();
+  const { data: session } = useSession();
+  const currentUser = session?.user;
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
   const [logoError, setLogoError] = useState(false);
   const [activeSection, setActiveSection] = useState<string>("latest-stories");
   const [userDropdownOpen, setUserDropdownOpen] = useState(false);
@@ -170,122 +169,50 @@ export const Header: React.FC<HeaderProps> = ({ logoUrl }) => {
             })}
           </nav>
 
-          {/* Right Action Icons: Search & Mobile Menu */}
+          {/* Right Action Icons: Account & Mobile Menu */}
           <div className="flex items-center gap-2 sm:gap-3">
-            {/* Search Toggle */}
+            {/* Account Button (Better Auth — optional, never blocks home page) */}
             <div className="relative">
-              {searchOpen ? (
-                <div className="flex items-center gap-2 bg-slate-900/90 border border-blue-500/40 rounded-full px-3 py-1.5 transition-all">
-                  <svg
-                    className="w-4 h-4 text-blue-400"
-                    fill="none"
-                    stroke="currentColor"
-                    viewBox="0 0 24 24"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth={2}
-                      d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
-                    />
-                  </svg>
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search stories, games..."
-                    className="bg-transparent text-xs text-white placeholder-slate-400 focus:outline-none w-36 sm:w-48"
-                    autoFocus
-                  />
-                  <button
-                    onClick={() => setSearchOpen(false)}
-                    className="text-slate-400 hover:text-white text-xs p-0.5 cursor-pointer"
-                    aria-label="Close search"
-                  >
-                    &times;
-                  </button>
-                </div>
-              ) : (
-                <button
-                  onClick={() => setSearchOpen(true)}
-                  className="p-2 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800/60 transition-colors cursor-pointer"
-                  aria-label="Search articles"
-                >
-                  <svg
-                    className="w-5 h-5"
-                    fill="none"
-                    stroke="currentColor"
-                    viewBox="0 0 24 24"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth={2}
-                      d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
-                    />
-                  </svg>
-                </button>
-              )}
-            </div>
-
-            {/* Gamer Account Button (Desktop & Mobile) */}
-            <div className="relative">
-              {currentGamer ? (
+              {currentUser ? (
                 <div>
                   <button
                     onClick={() => setUserDropdownOpen(!userDropdownOpen)}
                     className="flex items-center gap-2 py-1 px-2.5 rounded-full bg-slate-900 border border-blue-500/40 hover:border-blue-400 text-xs transition-all cursor-pointer group shadow-sm shadow-blue-500/10"
                   >
                     <div className="w-5 h-5 rounded-full bg-gradient-to-br from-blue-500 to-blue-700 flex items-center justify-center font-bold text-[10px] text-white">
-                      {currentGamer.displayName?.charAt(0) || currentGamer.username.charAt(0)}
+                      {(currentUser.name || currentUser.email || "U").charAt(0).toUpperCase()}
                     </div>
-                    <span className="font-bold text-white max-w-[90px] truncate hidden sm:inline">
-                      {currentGamer.displayName || currentGamer.username}
-                    </span>
-                    <span
-                      className="hidden sm:inline px-1.5 py-0.2 rounded text-[9px] font-bold text-white"
-                      style={{ backgroundColor: currentGamer.badgeColor || "#2563eb" }}
-                    >
-                      {currentGamer.badge}
+                    <span className="font-bold text-white max-w-[110px] truncate hidden sm:inline">
+                      {currentUser.name || currentUser.email}
                     </span>
                     <svg className="w-3 h-3 text-slate-400 group-hover:text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
                     </svg>
                   </button>
 
-                  {/* Gamer Dropdown Menu */}
+                  {/* User Dropdown Menu */}
                   {userDropdownOpen && (
                     <div className="absolute right-0 mt-2 w-52 rounded-xl bg-[#0e1320] border border-white/10 shadow-2xl py-2 z-50 animate-in fade-in duration-150">
                       <div className="px-3 py-2 border-b border-white/10">
-                        <p className="text-xs font-bold text-white">{currentGamer.displayName}</p>
-                        <p className="text-[10px] text-slate-400 font-mono">@{currentGamer.username}</p>
-                        {currentGamer.steamId && (
-                          <p className="text-[9px] text-slate-500 mt-1">Steam: {currentGamer.steamId}</p>
-                        )}
+                        <p className="text-xs font-bold text-white truncate">{currentUser.name || "Member"}</p>
+                        <p className="text-[10px] text-slate-400 truncate">{currentUser.email}</p>
                       </div>
                       <Link
-                        href="/forum"
+                        href="/profile"
                         onClick={() => setUserDropdownOpen(false)}
                         className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-300 hover:text-white hover:bg-slate-800/60 transition-colors"
                       >
-                        <span>💬</span>
-                        <span>My Community Discussions</span>
+                        <svg className="w-3.5 h-3.5 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                        </svg>
+                        <span>Profile Settings</span>
                       </Link>
-                      <button
-                        onClick={() => {
-                          setUserDropdownOpen(false);
-                          openAuthModal();
-                        }}
-                        className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-300 hover:text-white hover:bg-slate-800/60 transition-colors cursor-pointer text-left"
-                      >
-                        <span>🔄</span>
-                        <span>Switch Gamer Profile</span>
-                      </button>
                       <div className="border-t border-white/10 my-1" />
                       <button
                         onClick={async () => {
                           setUserDropdownOpen(false);
-                          await logout();
+                          await signOut();
                         }}
                         className="w-full flex items-center gap-2 px-3 py-2 text-xs text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer text-left"
                       >
@@ -296,14 +223,20 @@ export const Header: React.FC<HeaderProps> = ({ logoUrl }) => {
                   )}
                 </div>
               ) : (
-                <button
-                  onClick={openAuthModal}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-blue-600/15 hover:bg-blue-600/25 text-blue-400 hover:text-blue-300 border border-blue-500/30 text-xs font-bold transition-all cursor-pointer shadow-sm shadow-blue-500/10"
-                >
-                  <span className="text-[11px]">🎮</span>
-                  <span className="hidden sm:inline">Sign In / Join</span>
-                  <span className="sm:hidden">Join</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <Link
+                    href="/login"
+                    className="px-3 py-1.5 rounded-full bg-slate-900/80 hover:bg-slate-800 text-slate-200 hover:text-white border border-white/10 text-xs font-bold transition-all"
+                  >
+                    Sign In
+                  </Link>
+                  <Link
+                    href="/signup"
+                    className="hidden sm:inline-flex px-3 py-1.5 rounded-full bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition-all shadow-sm shadow-blue-600/30"
+                  >
+                    Sign Up
+                  </Link>
+                </div>
               )}
             </div>
 

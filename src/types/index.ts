@@ -169,7 +169,21 @@ export interface ForumReply {
   createdAt: string;
   content: string;
   upvotes: number;
+  likes?: number;
+  dislikes?: number;
   isSolution?: boolean;
+}
+
+export interface ForumTopic {
+  id: string;
+  title: string;
+  tag?: string;
+  content: string;
+  author: ForumAuthor;
+  createdAt: string;
+  likes: number;
+  dislikes: number;
+  comments: ForumReply[];
 }
 
 export interface ForumThread {
@@ -181,6 +195,8 @@ export interface ForumThread {
   isPinned?: boolean;
   isLocked?: boolean;
   upvotes: number;
+  likes?: number;
+  dislikes?: number;
   views: number;
   repliesCount: number;
   author: ForumAuthor;
@@ -194,6 +210,7 @@ export interface ForumThread {
     insightful: number;
   };
   replies?: ForumReply[];
+  topics?: ForumTopic[];
 }
 
 export interface ForumCategory {

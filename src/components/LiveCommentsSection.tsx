@@ -142,10 +142,10 @@ export const LiveCommentsSection: React.FC<LiveCommentsSectionProps> = ({
         </div>
 
         <Link
-          href={`/forum`}
+          href={`/forum/${threadSlug}`}
           className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-400 hover:text-blue-300 transition-colors"
         >
-          <span>View all {category} debates</span>
+          <span>Open full {category} discussion</span>
           <span>&rarr;</span>
         </Link>
       </div>

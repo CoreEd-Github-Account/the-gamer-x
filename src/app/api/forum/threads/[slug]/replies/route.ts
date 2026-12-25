@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { addReplyToThread } from "@/lib/forum";
+import { addReplyToThread, ensureForumThreadForSlug } from "@/lib/forum";
 import { getGamerFromRequest } from "@/lib/forumAuth";
 import { ForumReply } from "@/types";
 
@@ -42,6 +42,14 @@ export async function POST(
       content: content.trim(),
       upvotes: 1,
     };
+
+    const { thread: ensured } = await ensureForumThreadForSlug(slug);
+    if (!ensured) {
+      return NextResponse.json(
+        { success: false, message: "Discussion thread not found" },
+        { status: 404 }
+      );
+    }
 
     const result = await addReplyToThread(slug, newReply);
 
